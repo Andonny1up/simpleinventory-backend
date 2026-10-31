@@ -7,6 +7,7 @@ import { createProductRouter } from "./product.routes";
 import { createMovementRouter } from "./movement.routes";
 import { createScoutRouter } from "./scout.routes";
 import { createAuditRouter } from "./audit.routes";
+import { createRoleRouter } from "./role.routes";
 import { ScoutController } from "../controllers/scout.controller";
 import { requireTenantAuth, requirePermission } from "../middlewares/auth-middleware";
 
@@ -40,6 +41,9 @@ export function createRouter(): Router {
 
   // Gestión de Tenants (SuperAdmin SaaS)
   router.use("/", createTenantRouter());
+
+  // Roles y Permisos del Tenant
+  router.use("/roles", createRoleRouter());
 
   // Proveedores ("Proveedor Primero")
   router.use("/suppliers", createSupplierRouter());
