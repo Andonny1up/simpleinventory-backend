@@ -12,6 +12,21 @@ export function createApp() {
   app.use(cors({ origin: env.corsOrigins.includes("*") ? true : env.corsOrigins }));
   app.use(express.json({ limit: "250kb" }));
 
+  // Ruta raíz de bienvenida
+  app.get("/", (_req, res) => {
+    res.json({
+      success: true,
+      message: "🚀 SimpleInventory SaaS API está en línea",
+      version: "2.0.0",
+      health: "/api/health",
+    });
+  });
+
+  // Alias para /health en la raíz
+  app.get("/health", (_req, res) => {
+    res.redirect("/api/health");
+  });
+
   app.use("/api", createRouter());
 
   app.use(notFoundHandler);
