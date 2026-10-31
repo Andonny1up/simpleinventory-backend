@@ -72,8 +72,10 @@ model Tenant {
   products   Product[]
   suppliers  Supplier[]
   movements  InventoryMovement[]
-  surveys    PriceSurvey[]
-  auditLogs  AuditLog[]
+  surveys     PriceSurvey[]
+  scoutPlaces PriceScoutPlace[]
+  scoutNotes  PriceScoutNote[]
+  auditLogs   AuditLog[]
 
   @@map("tenants")
 }
@@ -101,6 +103,7 @@ model User {
   directPermissions UserDirectPermission[]
   movements         InventoryMovement[]
   surveys           PriceSurvey[]
+  scoutNotes        PriceScoutNote[]
   auditLogs         AuditLog[]
 
   @@unique([tenantId, username])
@@ -396,3 +399,51 @@ model AuditLog {
   @@index([tenantId, entity])
   @@map("audit_logs")
 }
+
+// ─────────────────────────────────────────────────────────────
+// MÓDULO DE NOTAS RÁPIDAS Y COMPARADOR EN CAMPO (MÓVIL)
+// Totalmente desacoplado de las tablas oficiales de proveedores y productos.
+// ─────────────────────────────────────────────────────────────
+
+model PriceScoutPlace {
+  id        String   @id @default(uuid()) @db.VarChar(36)
+  tenantId  String   @map("tenant_id") @db.VarChar(36)
+  name      String   @db.VarChar(150)
+  address   String?  @db.VarChar(255)
+  notes     String?  @db.Text
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  notesList PriceScoutNote[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("price_scout_places")
+}
+
+model PriceScoutNote {
+  id                  String   @id @default(uuid()) @db.VarChar(36)
+  tenantId            String   @map("tenant_id") @db.VarChar(36)
+  placeId             String   @map("place_id") @db.VarChar(36)
+  userId              String?  @map("user_id") @db.VarChar(36)
+  productName         String   @map("product_name") @db.VarChar(150)
+  productKey          String   @map("product_key") @db.VarChar(150)
+  presentation        String   @db.VarChar(50)
+  quantity            Decimal  @default(1) @map("quantity") @db.Decimal(14, 3)
+  price               Decimal  @map("price") @db.Decimal(14, 2)
+  normalizedUnitPrice Decimal  @map("normalized_unit_price") @db.Decimal(14, 4)
+  observations        String?  @db.Text
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  place  PriceScoutPlace @relation(fields: [placeId], references: [id], onDelete: Cascade)
+  user   User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, productKey])
+  @@index([tenantId, placeId])
+  @@map("price_scout_notes")
+}
+

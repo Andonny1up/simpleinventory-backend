@@ -13,7 +13,9 @@
     "start": "node dist/presentation/http/server.js",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:generate": "prisma generate"
+    "db:generate": "prisma generate",
+    "seed": "tsx scripts/seed.ts",
+    "test:flow": "tsx scripts/verify-flow.ts"
   },
   "engines": {
     "node": ">=20.19"

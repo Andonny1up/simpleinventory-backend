@@ -367,4 +367,242 @@ export class InventoryService {
       return updated;
     });
   }
+
+  /**
+   * Listar productos del tenant con empaques y proveedores
+   */
+  static async listProducts(tenantId: string, search?: string) {
+    return await prisma.product.findMany({
+      where: {
+        tenantId,
+        isActive: true,
+        ...(search
+          ? {
+              OR: [
+                { name: { contains: search.trim() } },
+                { systemCode: { contains: search.trim() } },
+                { barcode: { contains: search.trim() } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { name: "asc" },
+      include: {
+        category: { select: { id: true, name: true, businessCode: true } },
+        packages: true,
+        suppliers: {
+          include: {
+            supplier: {
+              select: { id: true, name: true, phone: true, contactName: true },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  /**
+   * Detalle completo de un producto
+   */
+  static async getProductById(tenantId: string, id: string) {
+    const product = await prisma.product.findFirst({
+      where: { id, tenantId },
+      include: {
+        category: { select: { id: true, name: true, businessCode: true } },
+        packages: true,
+        suppliers: {
+          include: {
+            supplier: {
+              select: { id: true, name: true, phone: true, contactName: true, email: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!product) {
+      throw new Error("Producto no encontrado");
+    }
+
+    return product;
+  }
+
+  /**
+   * Actualizar datos descriptivos del producto
+   */
+  static async updateProduct(
+    tenantId: string,
+    id: string,
+    dto: {
+      name?: string;
+      description?: string;
+      barcode?: string;
+      categoryId?: string;
+      baseUnit?: string;
+      salePrice?: number;
+      minStockAlert?: number;
+      imageBase64?: string;
+    }
+  ) {
+    const existing = await prisma.product.findFirst({
+      where: { id, tenantId },
+    });
+    if (!existing) {
+      throw new Error("Producto no encontrado");
+    }
+
+    const updateData: any = {};
+    if (dto.name !== undefined) updateData.name = dto.name.trim();
+    if (dto.description !== undefined) updateData.description = dto.description.trim() || null;
+    if (dto.barcode !== undefined) updateData.barcode = dto.barcode.trim() || null;
+    if (dto.categoryId !== undefined) updateData.categoryId = dto.categoryId;
+    if (dto.baseUnit !== undefined) updateData.baseUnit = dto.baseUnit.trim();
+    if (dto.minStockAlert !== undefined) updateData.minStockAlert = new Prisma.Decimal(dto.minStockAlert);
+    if (dto.imageBase64 !== undefined) updateData.imageBase64 = dto.imageBase64;
+
+    // Si se modifica manualmente el precio de venta, se desactiva el seguimiento automático
+    if (dto.salePrice !== undefined) {
+      updateData.salePrice = new Prisma.Decimal(dto.salePrice);
+      updateData.salePriceFollowsCost = false;
+    }
+
+    return await prisma.product.update({
+      where: { id },
+      data: updateData,
+    });
+  }
+
+  /**
+   * Baja lógica de producto (is_active = false)
+   */
+  static async deleteProduct(tenantId: string, id: string) {
+    const existing = await prisma.product.findFirst({
+      where: { id, tenantId },
+    });
+    if (!existing) {
+      throw new Error("Producto no encontrado");
+    }
+
+    return await prisma.product.update({
+      where: { id },
+      data: { isActive: false },
+    });
+  }
+
+  /**
+   * Vincular proveedor secundario a un producto existente con empaque o costo propio
+   */
+  static async linkSupplier(
+    tenantId: string,
+    productId: string,
+    dto: {
+      supplierId: string;
+      lastUnitCost?: number;
+      packageDescription?: string;
+      supplierProductCode?: string;
+      notes?: string;
+    }
+  ) {
+    const product = await prisma.product.findFirst({
+      where: { id: productId, tenantId },
+    });
+    if (!product) throw new Error("Producto no encontrado");
+
+    const supplier = await prisma.supplier.findFirst({
+      where: { id: dto.supplierId, tenantId },
+    });
+    if (!supplier) throw new Error("Proveedor no encontrado");
+
+    // Verificar si ya tiene algún proveedor principal asignado
+    const hasPrimary = await prisma.productSupplier.findFirst({
+      where: { productId, isPrimary: true },
+    });
+
+    const isPrimary = !hasPrimary; // Si es el primero, nace como principal
+
+    return await prisma.productSupplier.upsert({
+      where: {
+        productId_supplierId: { productId, supplierId: dto.supplierId },
+      },
+      update: {
+        lastUnitCost: dto.lastUnitCost !== undefined ? new Prisma.Decimal(dto.lastUnitCost) : undefined,
+        packageDescription: dto.packageDescription?.trim() || null,
+        supplierProductCode: dto.supplierProductCode?.trim() || null,
+        notes: dto.notes?.trim() || null,
+      },
+      create: {
+        productId,
+        supplierId: dto.supplierId,
+        isPrimary,
+        lastUnitCost: dto.lastUnitCost !== undefined ? new Prisma.Decimal(dto.lastUnitCost) : null,
+        packageDescription: dto.packageDescription?.trim() || null,
+        supplierProductCode: dto.supplierProductCode?.trim() || null,
+        notes: dto.notes?.trim() || null,
+      },
+    });
+  }
+
+  /**
+   * Desvincular proveedor secundario de un producto
+   */
+  static async unlinkSupplier(tenantId: string, productId: string, supplierId: string) {
+    const link = await prisma.productSupplier.findUnique({
+      where: {
+        productId_supplierId: { productId, supplierId },
+      },
+    });
+    if (!link) {
+      throw new Error("El proveedor no está vinculado a este producto");
+    }
+
+    if (link.isPrimary) {
+      throw new Error(
+        "No puedes desvincular el proveedor principal. Asigna primero otro proveedor como principal."
+      );
+    }
+
+    return await prisma.productSupplier.delete({
+      where: {
+        productId_supplierId: { productId, supplierId },
+      },
+    });
+  }
+
+  /**
+   * Obtener movimientos de Kardex con filtros
+   */
+  static async getKardexMovements(
+    tenantId: string,
+    filters: {
+      productId?: string;
+      movementType?: any;
+      startDate?: Date | string;
+      endDate?: Date | string;
+      limit?: number;
+    }
+  ) {
+    return await prisma.inventoryMovement.findMany({
+      where: {
+        tenantId,
+        ...(filters.productId ? { productId: filters.productId } : {}),
+        ...(filters.movementType ? { movementType: filters.movementType } : {}),
+        ...(filters.startDate || filters.endDate
+          ? {
+              createdAt: {
+                ...(filters.startDate ? { gte: new Date(filters.startDate) } : {}),
+                ...(filters.endDate ? { lte: new Date(filters.endDate) } : {}),
+              },
+            }
+          : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: filters.limit ? Number(filters.limit) : 100,
+      include: {
+        product: { select: { id: true, name: true, systemCode: true, baseUnit: true } },
+        supplier: { select: { id: true, name: true } },
+        user: { select: { id: true, name: true, username: true } },
+      },
+    });
+  }
 }
+
