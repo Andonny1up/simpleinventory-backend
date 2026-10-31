@@ -1,0 +1,398 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ─────────────────────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────────────────────
+
+enum BusinessProfile {
+  RESTAURANT
+  RETAIL
+  GENERIC
+}
+
+enum SupplierStatus {
+  ACTIVE
+  PROSPECT // lugar creado desde el comparador, aún no es proveedor real
+}
+
+enum RestockType {
+  monthly_day
+  specific_date
+}
+
+enum MovementType {
+  COMPRA
+  VENTA
+  CONSUMO
+  MERMA
+  AJUSTE
+}
+
+// ─────────────────────────────────────────────────────────────
+// PLATAFORMA (fuera de cualquier tenant)
+// ─────────────────────────────────────────────────────────────
+
+model PlatformAdmin {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("platform_admins")
+}
+
+// ─────────────────────────────────────────────────────────────
+// TENANT (negocio / restaurante)
+// ─────────────────────────────────────────────────────────────
+
+model Tenant {
+  id              String          @id @default(uuid()) @db.VarChar(36)
+  slug            String          @unique @db.VarChar(60)
+  name            String          @db.VarChar(150)
+  businessProfile BusinessProfile @default(RESTAURANT) @map("business_profile")
+  settings        Json?
+  phone           String?         @db.VarChar(30)
+  address         String?         @db.VarChar(255)
+  isActive        Boolean         @default(true) @map("is_active")
+  suspendedAt     DateTime?       @map("suspended_at")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  users      User[]
+  roles      Role[]
+  categories Category[]
+  products   Product[]
+  suppliers  Supplier[]
+  movements  InventoryMovement[]
+  surveys    PriceSurvey[]
+  auditLogs  AuditLog[]
+
+  @@map("tenants")
+}
+
+// ─────────────────────────────────────────────────────────────
+// USUARIOS, ROLES Y PERMISOS
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id                 String   @id @default(uuid()) @db.VarChar(36)
+  tenantId           String   @map("tenant_id") @db.VarChar(36)
+  username           String   @db.VarChar(60)
+  email              String   @db.VarChar(255)
+  passwordHash       String   @map("password_hash") @db.VarChar(255)
+  name               String   @db.VarChar(120)
+  roleId             String?  @map("role_id") @db.VarChar(36)
+  isActive           Boolean  @default(true) @map("is_active")
+  isTenantOwner      Boolean  @default(false) @map("is_tenant_owner")
+  mustChangePassword Boolean  @default(false) @map("must_change_password")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  role              Role?                  @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  directPermissions UserDirectPermission[]
+  movements         InventoryMovement[]
+  surveys           PriceSurvey[]
+  auditLogs         AuditLog[]
+
+  @@unique([tenantId, username])
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([roleId])
+  @@map("users")
+}
+
+model Role {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  tenantId     String   @map("tenant_id") @db.VarChar(36)
+  name         String   @db.VarChar(60)
+  description  String?  @db.VarChar(255)
+  isSystemRole Boolean  @default(false) @map("is_system_role")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  users       User[]
+  permissions RolePermission[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("roles")
+}
+
+/// Catálogo global de permisos (igual al del desktop: nav_/read_/create_/edit_/delete_)
+model Permission {
+  id          String  @id @default(uuid()) @db.VarChar(36)
+  tag         String  @unique @db.VarChar(80)
+  name        String  @db.VarChar(120)
+  module      String  @db.VarChar(50)
+  description String? @db.VarChar(255)
+
+  roles       RolePermission[]
+  userDirects UserDirectPermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.VarChar(36)
+  permissionId String @map("permission_id") @db.VarChar(36)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserDirectPermission {
+  userId       String @map("user_id") @db.VarChar(36)
+  permissionId String @map("permission_id") @db.VarChar(36)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, permissionId])
+  @@map("user_direct_permissions")
+}
+
+// ─────────────────────────────────────────────────────────────
+// CATÁLOGO
+// ─────────────────────────────────────────────────────────────
+
+model Category {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  tenantId     String   @map("tenant_id") @db.VarChar(36)
+  businessCode String   @map("business_code") @db.VarChar(30)
+  name         String   @db.VarChar(100)
+  parentId     String?  @map("parent_id") @db.VarChar(36)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  tenant   Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@unique([tenantId, name])
+  @@unique([tenantId, businessCode])
+  @@index([tenantId])
+  @@map("categories")
+}
+
+model Product {
+  id                   String   @id @default(uuid()) @db.VarChar(36)
+  tenantId             String   @map("tenant_id") @db.VarChar(36)
+  categoryId           String   @map("category_id") @db.VarChar(36)
+  systemCode           String   @map("system_code") @db.VarChar(50)
+  name                 String   @db.VarChar(150)
+  description          String?  @db.VarChar(255)
+  barcode              String?  @db.VarChar(100)
+  baseUnit             String   @default("unidad") @map("base_unit") @db.VarChar(20)
+  /// Costo promedio ponderado por unidad base (se usa para CONSUMO / MERMA)
+  costPrice            Decimal  @default(0) @map("cost_price") @db.Decimal(14, 4)
+  /// Último costo unitario pagado en una compra
+  lastPurchaseCost     Decimal  @default(0) @map("last_purchase_cost") @db.Decimal(14, 4)
+  salePrice            Decimal  @default(0) @map("sale_price") @db.Decimal(14, 4)
+  /// Mientras sea true, salePrice sigue a lastPurchaseCost. Se apaga al editarlo a mano.
+  salePriceFollowsCost Boolean  @default(true) @map("sale_price_follows_cost")
+  currentStock         Decimal  @default(0) @map("current_stock") @db.Decimal(14, 3)
+  minStockAlert        Decimal  @default(0) @map("min_stock_alert") @db.Decimal(14, 3)
+  imageBase64          String?  @map("image_base64") @db.MediumText
+  isActive             Boolean  @default(true) @map("is_active")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  tenant    Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category  Category            @relation(fields: [categoryId], references: [id])
+  packages  ProductPackage[]
+  suppliers ProductSupplier[]
+  movements InventoryMovement[]
+  surveys   PriceSurvey[]
+
+  @@unique([tenantId, systemCode])
+  @@index([tenantId, categoryId])
+  @@index([tenantId, barcode])
+  @@index([tenantId, name])
+  @@map("products")
+}
+
+model ProductPackage {
+  id               String   @id @default(uuid()) @db.VarChar(36)
+  productId        String   @map("product_id") @db.VarChar(36)
+  packageName      String   @map("package_name") @db.VarChar(100)
+  barcode          String?  @db.VarChar(100)
+  unitsCount       Decimal  @map("units_count") @db.Decimal(14, 3)
+  packageCost      Decimal? @map("package_cost") @db.Decimal(14, 2)
+  packageSalePrice Decimal  @default(0) @map("package_sale_price") @db.Decimal(14, 2)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([barcode])
+  @@map("product_packages")
+}
+
+// ─────────────────────────────────────────────────────────────
+// PROVEEDORES
+// ─────────────────────────────────────────────────────────────
+
+model Supplier {
+  id          String         @id @default(uuid()) @db.VarChar(36)
+  tenantId    String         @map("tenant_id") @db.VarChar(36)
+  name        String         @db.VarChar(150)
+  status      SupplierStatus @default(ACTIVE)
+  contactName String?        @map("contact_name") @db.VarChar(100)
+  phone       String?        @db.VarChar(40)
+  email       String?        @db.VarChar(120)
+  address     String?        @db.VarChar(255)
+  restockType RestockType    @default(monthly_day) @map("restock_type")
+  restockDay  Int?           @map("restock_day")
+  restockDate DateTime?      @map("restock_date") @db.Date
+  notes       String?        @db.Text
+  isActive    Boolean        @default(true) @map("is_active")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  tenant    Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  products  ProductSupplier[]
+  movements InventoryMovement[]
+  surveys   PriceSurvey[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId, status])
+  @@map("suppliers")
+}
+
+/// Relación producto ↔ proveedor. Exactamente un isPrimary por producto
+/// (regla aplicada en transacción; MySQL no soporta índices parciales).
+model ProductSupplier {
+  id                  String   @id @default(uuid()) @db.VarChar(36)
+  productId           String   @map("product_id") @db.VarChar(36)
+  supplierId          String   @map("supplier_id") @db.VarChar(36)
+  isPrimary           Boolean  @default(false) @map("is_primary")
+  lastUnitCost        Decimal? @map("last_unit_cost") @db.Decimal(14, 4)
+  packageDescription  String?  @map("package_description") @db.VarChar(150)
+  supplierProductCode String?  @map("supplier_product_code") @db.VarChar(60)
+  notes               String?  @db.VarChar(255)
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, supplierId])
+  @@index([supplierId])
+  @@index([productId, isPrimary])
+  @@map("product_suppliers")
+}
+
+// ─────────────────────────────────────────────────────────────
+// KARDEX
+// ─────────────────────────────────────────────────────────────
+
+model InventoryMovement {
+  id              String       @id @default(uuid()) @db.VarChar(36)
+  tenantId        String       @map("tenant_id") @db.VarChar(36)
+  productId       String       @map("product_id") @db.VarChar(36)
+  movementType    MovementType @map("movement_type")
+  /// En unidades base (+ entradas, − salidas)
+  quantityChanged Decimal      @map("quantity_changed") @db.Decimal(14, 3)
+  stockAfter      Decimal      @map("stock_after") @db.Decimal(14, 3)
+  unitCost        Decimal      @map("unit_cost") @db.Decimal(14, 4)
+  unitPrice       Decimal?     @map("unit_price") @db.Decimal(14, 4)
+  /// Total exacto de la operación (no se recalcula desde el unitario)
+  totalAmount     Decimal?     @map("total_amount") @db.Decimal(14, 2)
+  grossProfit     Decimal?     @map("gross_profit") @db.Decimal(14, 2)
+
+  // Compra por paquete (trazabilidad)
+  packageName     String?      @map("package_name") @db.VarChar(100)
+  unitsPerPackage Decimal?     @map("units_per_package") @db.Decimal(14, 3)
+  packagesQty     Decimal?     @map("packages_qty") @db.Decimal(14, 3)
+  packageCost     Decimal?     @map("package_cost") @db.Decimal(14, 2)
+  packageInfo     String?      @map("package_info") @db.VarChar(150)
+
+  // Proveedor al momento del movimiento (no cambia si luego cambia el principal)
+  supplierId           String? @map("supplier_id") @db.VarChar(36)
+  supplierNameSnapshot String? @map("supplier_name_snapshot") @db.VarChar(150)
+
+  referenceId String?  @map("reference_id") @db.VarChar(100)
+  notes       String?  @db.VarChar(255)
+  userId      String?  @map("user_id") @db.VarChar(36)
+  username    String?  @db.VarChar(60)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product  Product   @relation(fields: [productId], references: [id])
+  supplier Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, productId, createdAt])
+  @@index([tenantId, movementType, createdAt])
+  @@index([tenantId, supplierId])
+  @@map("inventory_movements")
+}
+
+// ─────────────────────────────────────────────────────────────
+// COMPARADOR DE PRECIOS EN CAMPO
+// ─────────────────────────────────────────────────────────────
+
+model PriceSurvey {
+  id                  String   @id @default(uuid()) @db.VarChar(36)
+  tenantId            String   @map("tenant_id") @db.VarChar(36)
+  /// El "lugar" es un Supplier (ACTIVE o PROSPECT)
+  supplierId          String   @map("supplier_id") @db.VarChar(36)
+  userId              String?  @map("user_id") @db.VarChar(36)
+  productNameRaw      String   @map("product_name_raw") @db.VarChar(150)
+  /// Normalizado en minúsculas y sin acentos para buscar / agrupar
+  productKey          String   @map("product_key") @db.VarChar(150)
+  productId           String?  @map("product_id") @db.VarChar(36)
+  presentation        String   @db.VarChar(40)
+  sampledQuantity     Decimal  @default(1) @map("sampled_quantity") @db.Decimal(14, 3)
+  priceReported       Decimal  @map("price_reported") @db.Decimal(14, 2)
+  normalizedUnitPrice Decimal  @map("normalized_unit_price") @db.Decimal(14, 4)
+  observations        String?  @db.Text
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  user     User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  product  Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, productKey])
+  @@index([tenantId, supplierId])
+  @@map("price_surveys")
+}
+
+// ─────────────────────────────────────────────────────────────
+// AUDITORÍA
+// ─────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.VarChar(36)
+  tenantId  String   @map("tenant_id") @db.VarChar(36)
+  userId    String?  @map("user_id") @db.VarChar(36)
+  username  String   @db.VarChar(60)
+  action    String   @db.VarChar(60)
+  entity    String   @db.VarChar(60)
+  entityId  String?  @map("entity_id") @db.VarChar(36)
+  details   String   @db.Text
+  oldValues Json?    @map("old_values")
+  newValues Json?    @map("new_values")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, entity])
+  @@map("audit_logs")
+}

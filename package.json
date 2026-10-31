@@ -1,0 +1,41 @@
+{
+  "name": "simpleinventory-backend",
+  "version": "2.0.0",
+  "description": "SimpleInventory SaaS Multi-Tenant API",
+  "main": "index.js",
+  "scripts": {
+    "dev": "tsx watch src/presentation/http/server.ts",
+    "prebuild": "prisma generate && prisma migrate deploy",
+    "build:app": "tsc",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "postinstall": "prisma generate",
+    "start": "node dist/presentation/http/server.js",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:generate": "prisma generate"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "@prisma/adapter-mariadb": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^22.13.1",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "decimal.js": "^10.6.0",
+    "dotenv": "^18.0.8",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "prisma": "^7.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.0",
+    "zod": "^4.6.7"
+  }
+}
