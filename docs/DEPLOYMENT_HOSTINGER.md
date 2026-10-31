@@ -63,6 +63,15 @@ PLATFORM_ADMIN_EMAIL="superadmin@tudominio.com"
 PLATFORM_ADMIN_PASSWORD="TuClaveSuperAdminSegura2026!#"
 ```
 
+> ⚠️ **Importante sobre caracteres especiales en la contraseña de MySQL (`DATABASE_URL`):**
+> Si tu contraseña de base de datos contiene caracteres reservados como `/`, `@`, `:`, `#` o `%`, deben ser codificados en formato URL:
+> - `/` se escribe `%2F`
+> - `@` se escribe `%40`
+> - `#` se escribe `%23`
+> - `:` se escribe `%3A`
+> *(Ejemplo: Si tu contraseña es `Clave/2026!`, escribe `mysql://user:Clave%2F2026!@localhost:3306/db`).*
+
+
 ```bash
 # 3. Instalar dependencias
 npm install
