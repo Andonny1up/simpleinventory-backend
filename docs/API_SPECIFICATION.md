@@ -351,3 +351,45 @@ Elimina una nota de precio.
     }
   }
   ```
+
+---
+
+## 6. Módulo de Auditoría y Trazabilidad Antifraude
+
+### `GET /api/audit-logs`
+Consulta el historial cronológico de todas las operaciones sensibles ocurridas en el local (inicios de sesión, altas de productos, modificaciones de precios/nombres, bajas lógicas, compras y consumos).
+* **Permiso**: `read_audit_logs`
+* **Query Params**: `?action=UPDATE_PRODUCT&entity=product&limit=50&startDate=2026-10-01`
+* **Respuesta 200**:
+  ```json
+  {
+    "success": true,
+    "data": [
+      {
+        "id": "uuid-log",
+        "action": "UPDATE_PRODUCT",
+        "entity": "product",
+        "entityId": "uuid-producto",
+        "username": "carlos_arcos",
+        "details": "Modificación de datos del producto 'Pollo Fresco Entero' (POL-0001)",
+        "oldValues": {
+          "name": "Pollo Fresco",
+          "salePrice": 200.0,
+          "barcode": null
+        },
+        "newValues": {
+          "name": "Pollo Fresco Entero",
+          "salePrice": 250.0,
+          "barcode": "7591234567890"
+        },
+        "createdAt": "2026-10-31T15:20:00.000Z",
+        "user": {
+          "id": "uuid-usuario",
+          "name": "Carlos Mendoza",
+          "username": "carlos_arcos",
+          "role": { "name": "Administrador" }
+        }
+      }
+    ]
+  }
+  ```

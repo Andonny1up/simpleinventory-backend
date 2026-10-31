@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { env } from "../infrastructure/config/env";
 import { DEFAULT_PERMISSIONS } from "../domain/permissions";
+import { AuditService } from "./audit-service";
 
 export class AuthService {
   /**
@@ -66,6 +67,16 @@ export class AuthService {
     };
 
     const token = jwt.sign(payload, env.JWT_SECRET, { expiresIn: env.JWT_EXPIRES_IN as any });
+
+    // Registrar inicio de sesión en auditoría
+    await AuditService.log({
+      tenantId: tenant.id,
+      userId: user.id,
+      username: user.username,
+      action: "LOGIN",
+      entity: "auth",
+      details: `Inicio de sesión exitoso del usuario ${user.username}`,
+    });
 
     return {
       token,

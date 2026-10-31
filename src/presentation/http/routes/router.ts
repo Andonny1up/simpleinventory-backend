@@ -6,6 +6,7 @@ import { createSupplierRouter } from "./supplier.routes";
 import { createProductRouter } from "./product.routes";
 import { createMovementRouter } from "./movement.routes";
 import { createScoutRouter } from "./scout.routes";
+import { createAuditRouter } from "./audit.routes";
 import { ScoutController } from "../controllers/scout.controller";
 import { requireTenantAuth, requirePermission } from "../middlewares/auth-middleware";
 
@@ -51,6 +52,9 @@ export function createRouter(): Router {
 
   // Módulo de Notas Rápidas y Comparador en Campo (Móvil)
   router.use("/scout", createScoutRouter());
+
+  // Auditoría y Trazabilidad (Previene fraudes, registros de login, cambios y bajas)
+  router.use("/audit-logs", createAuditRouter());
 
   // Alias retrocompatible para el comparador
   router.get(

@@ -3,6 +3,7 @@ import { TenantService } from "../src/services/tenant-service";
 import { SupplierService } from "../src/services/supplier-service";
 import { InventoryService } from "../src/services/inventory-service";
 import { ScoutService } from "../src/services/scout-service";
+import { AuditService } from "../src/services/audit-service";
 
 async function verifyFlow() {
   console.log("==================================================");
@@ -184,6 +185,24 @@ async function verifyFlow() {
   if (comparison.bestDeal?.placeName !== "Carnicería El Buen Corte") {
     throw new Error("El comparador debió elegir a Carnicería El Buen Corte ($180/kg) sobre La Tienda Tanto ($198/kg)");
   }
+
+  // 8. Verificación de Auditoría y Trazabilidad Antifraude
+  console.log(`\n🛡️ 8. Verificando Logs de Auditoría para trazabilidad y prevención de fraudes...`);
+  const logs = await AuditService.listLogs(tenant.id);
+  console.log(`📜 Total de eventos de auditoría registrados: ${logs.length}`);
+  logs.forEach((log, idx) => {
+    console.log(`   ${idx + 1}. [${log.action}] (${log.entity}): ${log.details} [Usuario: ${log.username}]`);
+  });
+
+  const actions = logs.map((l) => l.action);
+  if (
+    !actions.includes("CREATE_PRODUCT") ||
+    !actions.includes("RECORD_PURCHASE") ||
+    !actions.includes("RECORD_CONSUMPTION")
+  ) {
+    throw new Error("Faltan eventos críticos en la auditoría");
+  }
+  console.log(`✅ Auditoría verificada: Trazabilidad total de altas, compras y consumos.`);
 
   console.log("\n==================================================");
   console.log("🎉 ¡TODAS LAS PRUEBAS Y REGLAS DE NEGOCIO PASARON AL 100%!");

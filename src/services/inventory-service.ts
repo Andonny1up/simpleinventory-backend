@@ -1,5 +1,6 @@
 import { prisma } from "../infrastructure/database/prisma-client";
 import { Prisma } from "@prisma/client";
+import { AuditService } from "./audit-service";
 
 export interface PackageInput {
   packageName: string; // ej: "Caja x 12"
@@ -172,6 +173,26 @@ export class InventoryService {
         },
       });
 
+      // Auditoría
+      await AuditService.log(
+        {
+          tenantId: dto.tenantId,
+          userId: dto.userId,
+          username: dto.username || "sistema",
+          action: "CREATE_PRODUCT",
+          entity: "product",
+          entityId: product.id,
+          details: `Creación rápida del producto "${product.name}" con compra inicial de ${totalUnits} unidades`,
+          newValues: {
+            systemCode: product.systemCode,
+            name: product.name,
+            currentStock: totalUnits,
+            costPrice: unitCost,
+          },
+        },
+        tx
+      );
+
       return {
         product,
         supplier,
@@ -284,6 +305,22 @@ export class InventoryService {
         },
       });
 
+      // Auditoría
+      await AuditService.log(
+        {
+          tenantId: dto.tenantId,
+          userId: dto.userId,
+          username: dto.username || "sistema",
+          action: "RECORD_PURCHASE",
+          entity: "inventory_movement",
+          entityId: movement.id,
+          details: `Compra registrada de ${boughtUnits} unidades de "${product.name}" al proveedor "${supplier.name}"`,
+          oldValues: { stock: prevStock, costPrice: prevCost },
+          newValues: { stock: newStock, costPrice: newWeightedCost, purchaseCost: unitCost },
+        },
+        tx
+      );
+
       return movement;
     });
   }
@@ -334,6 +371,22 @@ export class InventoryService {
           username: dto.username,
         },
       });
+
+      // Auditoría
+      await AuditService.log(
+        {
+          tenantId: dto.tenantId,
+          userId: dto.userId,
+          username: dto.username || "sistema",
+          action: "RECORD_CONSUMPTION",
+          entity: "inventory_movement",
+          entityId: movement.id,
+          details: `Consumo interno en cocina de ${dto.quantity} unidades de "${product.name}"`,
+          oldValues: { stock: prevStock },
+          newValues: { stock: newStock },
+        },
+        tx
+      );
 
       return movement;
     });
@@ -434,6 +487,8 @@ export class InventoryService {
     tenantId: string,
     id: string,
     dto: {
+      userId?: string;
+      username?: string;
       name?: string;
       description?: string;
       barcode?: string;
@@ -466,16 +521,41 @@ export class InventoryService {
       updateData.salePriceFollowsCost = false;
     }
 
-    return await prisma.product.update({
+    const updated = await prisma.product.update({
       where: { id },
       data: updateData,
     });
+
+    // Auditoría de cambios (previene fraudes / modificaciones ocultas)
+    await AuditService.log({
+      tenantId,
+      userId: dto.userId,
+      username: dto.username || "sistema",
+      action: "UPDATE_PRODUCT",
+      entity: "product",
+      entityId: id,
+      details: `Modificación de datos del producto "${existing.name}" (${existing.systemCode})`,
+      oldValues: {
+        name: existing.name,
+        barcode: existing.barcode,
+        salePrice: Number(existing.salePrice),
+        minStockAlert: Number(existing.minStockAlert),
+      },
+      newValues: {
+        name: updated.name,
+        barcode: updated.barcode,
+        salePrice: Number(updated.salePrice),
+        minStockAlert: Number(updated.minStockAlert),
+      },
+    });
+
+    return updated;
   }
 
   /**
    * Baja lógica de producto (is_active = false)
    */
-  static async deleteProduct(tenantId: string, id: string) {
+  static async deleteProduct(tenantId: string, id: string, meta?: { userId?: string; username?: string }) {
     const existing = await prisma.product.findFirst({
       where: { id, tenantId },
     });
@@ -483,10 +563,23 @@ export class InventoryService {
       throw new Error("Producto no encontrado");
     }
 
-    return await prisma.product.update({
+    const updated = await prisma.product.update({
       where: { id },
       data: { isActive: false },
     });
+
+    // Auditoría de baja lógica
+    await AuditService.log({
+      tenantId,
+      userId: meta?.userId,
+      username: meta?.username || "sistema",
+      action: "DELETE_PRODUCT",
+      entity: "product",
+      entityId: id,
+      details: `Baja lógica (eliminación) del producto "${existing.name}" (${existing.systemCode})`,
+    });
+
+    return updated;
   }
 
   /**

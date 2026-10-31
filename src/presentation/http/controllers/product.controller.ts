@@ -47,7 +47,11 @@ export class ProductController {
       const updated = await InventoryService.updateProduct(
         req.tenantId!,
         String(req.params.id),
-        req.body
+        {
+          ...req.body,
+          userId: req.user!.userId,
+          username: req.user!.username,
+        }
       );
       res.json({ success: true, data: updated });
     } catch (err: any) {
@@ -57,7 +61,10 @@ export class ProductController {
 
   static async deleteProduct(req: AuthenticatedRequest, res: Response) {
     try {
-      await InventoryService.deleteProduct(req.tenantId!, String(req.params.id));
+      await InventoryService.deleteProduct(req.tenantId!, String(req.params.id), {
+        userId: req.user!.userId,
+        username: req.user!.username,
+      });
       res.json({ success: true, data: { message: "Producto dado de baja correctamente" } });
     } catch (err: any) {
       res.status(400).json({ success: false, error: { message: err.message } });

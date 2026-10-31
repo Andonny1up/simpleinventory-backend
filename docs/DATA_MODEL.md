@@ -123,3 +123,21 @@ Notas rápidas de precios anotados en el lugar:
 * `normalizedUnitPrice`: **Precio unitario normalizado** calculado automáticamente (`price / quantity`). Permite comparar objetivamente si 0.5 kg a $99 ($198/kg) es más caro o más barato que 1 kg a $180 en otra tienda.
 * `observations`: Notas cualitativas (ej: *"el pollo es más chico o caduca más rápido"*).
 * `userId`: Usuario que relevó el precio.
+
+---
+
+### C. Módulo de Auditoría y Trazabilidad Antifraude
+
+#### `AuditLog` (`audit_logs`)
+Diseñado para blindar el negocio ante fraudes, alteraciones de precios o cancelaciones sospechosas:
+* `id`: UUID.
+* `tenantId`: Aislamiento multi-tenant.
+* `userId`: Usuario responsable de la acción.
+* `username`: Snapshot del nombre de usuario al momento de la acción.
+* `action`: Verbo de la acción (`LOGIN`, `CREATE_PRODUCT`, `UPDATE_PRODUCT`, `DELETE_PRODUCT`, `RECORD_PURCHASE`, `RECORD_CONSUMPTION`, `CHANGE_PRIMARY_SUPPLIER`).
+* `entity`: Nombre de la entidad afectada (`product`, `inventory_movement`, `supplier`, `auth`).
+* `entityId`: ID del registro afectado.
+* `details`: Explicación legible en lenguaje natural (ej: *"Creación rápida del producto 'Pollo' con compra inicial de 240 unidades"*).
+* `oldValues` (JSON): Estado previo del registro antes de ser modificado (ej: precio o stock anterior).
+* `newValues` (JSON): Estado resultante tras la modificación.
+* `createdAt`: Marca temporal exacta inmutable del evento.

@@ -72,4 +72,5 @@ export const DEFAULT_PERMISSIONS: PermissionDraft[] = [
     description: "Permite consultar y exportar reportes de Kardex, consumos y ventas",
   },
   ...generatePermissions("price_survey", "Comparador de Precios"),
+  ...generatePermissions("audit_logs", "Auditoría"),
 ];
