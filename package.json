@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "tsx watch src/presentation/http/server.ts",
     "prebuild": "prisma generate && prisma migrate deploy",
-    "build:app": "tsc",
-    "build": "tsc",
+    "prebuild:app": "prisma generate && prisma migrate deploy",
+    "build:app": "prisma migrate deploy && tsc",
+    "build": "prisma migrate deploy && tsc",
     "typecheck": "tsc --noEmit",
     "postinstall": "prisma generate",
     "start": "node dist/presentation/http/server.js",
