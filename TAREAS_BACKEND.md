@@ -81,7 +81,10 @@ Construir y pulir el núcleo central del sistema SaaS multi-tenant. Es la **fuen
   - `GET /api/scout/compare`: Tabla comparativa por producto ordenada por precio unitario normalizado (`normalizedUnitPrice ASC`).
 
 ### Fase 7: Despliegue en Producción (Hostinger)
-- [ ] **7.1. Configuración de LiteSpeed (`lsnode`)**
-  - Verificar puente `index.js` apuntando a `dist/presentation/http/server.js`.
-  - Configurar `.env` para producción con credenciales seguras de MySQL en Hostinger.
+- [x] **7.1. Configuración de LiteSpeed (`lsnode`)**
+  - Puente `index.js` verificado y apuntando a `dist/presentation/http/server.js`.
+  - Soporte de puertos TCP y sockets Unix dinámicos de Hostinger en `server.ts`.
+  - Plantilla de variables de entorno lista en `.env.production.example`.
+  - Guía completa de despliegue paso a paso en `docs/DEPLOYMENT_HOSTINGER.md`.
+  - Scripts automatizados de sembrado (`npm run seed`) y verificación (`npm run test:flow`).
 

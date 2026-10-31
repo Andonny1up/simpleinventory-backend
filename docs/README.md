@@ -31,3 +31,9 @@ Bienvenido a la documentación técnica del backend de **SimpleInventory v2.0**.
 4. [**Especificación de Endpoints REST (`docs/API_SPECIFICATION.md`)**](file:///home/andoni/Laboratorio/simpleinventory-backend/docs/API_SPECIFICATION.md)
    - Catálogo de endpoints organizados por módulo.
    - Headers, query parameters, bodies JSON requeridos y ejemplos de respuestas 200/201.
+
+5. [**Guía de Despliegue en Hostinger LiteSpeed (`docs/DEPLOYMENT_HOSTINGER.md`)**](file:///home/andoni/Laboratorio/simpleinventory-backend/docs/DEPLOYMENT_HOSTINGER.md)
+   - Configuración de la aplicación Node.js en hPanel.
+   - Creación de base de datos MySQL en Hostinger y variables de entorno `.env`.
+   - Compilación con `npm run build` y arranque con `index.js`.
+   - Troubleshooting de errores comunes de LiteSpeed (`lsnode`).

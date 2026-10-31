@@ -3,10 +3,18 @@ import { createApp } from "./app";
 
 const app = createApp();
 
-// Hostinger inyecta process.env.PORT dinámicamente y exige enlazar a 0.0.0.0
-const PORT = Number(process.env.PORT || env.PORT || 3000);
+const rawPort = process.env.PORT || env.PORT || 3000;
+const isNamedPipeOrSocket = isNaN(Number(rawPort));
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`🚀 SimpleInventory SaaS API corriendo en http://0.0.0.0:${PORT}`);
-  console.log(`📦 Entorno: ${env.NODE_ENV}`);
-});
+if (isNamedPipeOrSocket) {
+  app.listen(rawPort, () => {
+    console.log(`🚀 SimpleInventory SaaS API corriendo en socket: ${rawPort}`);
+    console.log(`📦 Entorno: ${env.NODE_ENV}`);
+  });
+} else {
+  const port = Number(rawPort);
+  app.listen(port, "0.0.0.0", () => {
+    console.log(`🚀 SimpleInventory SaaS API corriendo en http://0.0.0.0:${port}`);
+    console.log(`📦 Entorno: ${env.NODE_ENV}`);
+  });
+}
