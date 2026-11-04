@@ -11,18 +11,22 @@ export interface PackageInput {
   packageName: string; // ej: "Caja x 12"
   unitsCount: number;  // 12
   packageCost: number; // 200
-  packagesQty: number; // 10
+  packagesQty?: number; // 10 (opcional si solo se registra la plantilla de empaque sin compra inicial)
 }
 
 export interface QuickProductWithPurchaseDTO {
   tenantId: string;
   userId?: string;
   username?: string;
-  supplierId: string; // Proveedor seleccionado
+  supplierId?: string; // Proveedor principal seleccionado
+  secondarySupplierIds?: string[]; // Proveedores secundarios opcionales
   name: string;       // ej: "Pollo Fresco Entero"
   categoryId?: string;
   baseUnit?: string;   // ej: "kg" o "unidad"
   barcode?: string;
+  minStockAlert?: number;
+  // Opcional: si es false, registra el producto, empaque y proveedores con stock 0 sin crear movimiento en Kardex
+  recordInitialMovement?: boolean;
   // O compra por paquete o por unidades sueltas
   package?: PackageInput;
   directQuantity?: number;
@@ -73,11 +77,14 @@ export class InventoryService {
    */
   static async createProductWithInitialPurchase(dto: QuickProductWithPurchaseDTO) {
     return await prisma.$transaction(async (tx) => {
-      // 1. Obtener datos del proveedor
-      const supplier = await tx.supplier.findFirst({
-        where: { id: dto.supplierId, tenantId: dto.tenantId },
-      });
-      if (!supplier) throw new Error("Proveedor no encontrado");
+      // 1. Obtener datos del proveedor principal (si se envió)
+      let supplier: any = null;
+      if (dto.supplierId) {
+        supplier = await tx.supplier.findFirst({
+          where: { id: dto.supplierId, tenantId: dto.tenantId },
+        });
+        if (!supplier) throw new Error("Proveedor principal no encontrado");
+      }
 
       // 2. Determinar categoría (si no se envía, usar la categoría General)
       let categoryId = dto.categoryId;
@@ -93,79 +100,139 @@ export class InventoryService {
         categoryId = generalCat.id;
       }
 
-      // 3. Cálculos de compra mediante regla pura de dominio (por paquete o unidades sueltas)
-      const { totalUnits, totalMoney, unitCost, packageInfoStr } = calculatePurchaseValuation({
-        package: dto.package,
-        directQuantity: dto.directQuantity,
-        directUnitCost: dto.directUnitCost,
-      });
+      // Determinar si se registrará el primer movimiento en el Kardex
+      const shouldRecordMovement =
+        dto.recordInitialMovement !== undefined
+          ? Boolean(dto.recordInitialMovement)
+          : Boolean(
+              (dto.package && Number(dto.package.packagesQty) > 0) ||
+                Number(dto.directQuantity) > 0
+            );
+
+      // 3. Cálculos de costo unitario y (si aplica) movimiento inicial
+      let totalUnits = 0;
+      let totalMoney = 0;
+      let unitCost = 0;
+      let packageInfoStr: string | null = null;
+
+      if (shouldRecordMovement) {
+        const calc = calculatePurchaseValuation({
+          package:
+            dto.package && Number(dto.package.packagesQty) > 0
+              ? {
+                  packageName: dto.package.packageName,
+                  unitsCount: Number(dto.package.unitsCount) || 1,
+                  packageCost: Number(dto.package.packageCost) || 0,
+                  packagesQty: Number(dto.package.packagesQty) || 1,
+                }
+              : undefined,
+          directQuantity: dto.directQuantity,
+          directUnitCost: dto.directUnitCost,
+        });
+        totalUnits = calc.totalUnits;
+        totalMoney = calc.totalMoney;
+        unitCost = calc.unitCost;
+        packageInfoStr = calc.packageInfoStr;
+      } else {
+        // Sin movimiento inicial: calcular el costo unitario referencial si definió empaque o costo directo
+        if (dto.package && Number(dto.package.unitsCount) > 0 && Number(dto.package.packageCost) > 0) {
+          unitCost = Number(dto.package.packageCost) / Number(dto.package.unitsCount);
+        } else if (dto.directUnitCost !== undefined) {
+          unitCost = Number(dto.directUnitCost) || 0;
+        }
+      }
 
       const systemCode = await this.generateSystemCode(tx, dto.tenantId, dto.name);
       const initialSalePrice = dto.salePrice !== undefined ? dto.salePrice : unitCost;
 
-      // 4. Crear el Producto (nace en 0 y la compra lo sube)
+      // 4. Crear el Producto
       const product = await tx.product.create({
         data: {
           tenantId: dto.tenantId,
           categoryId,
           systemCode,
           name: dto.name.trim(),
-          barcode: dto.barcode,
+          barcode: dto.barcode?.trim() || null,
           baseUnit: dto.baseUnit || "unidad",
           costPrice: new Prisma.Decimal(unitCost),
           lastPurchaseCost: new Prisma.Decimal(unitCost),
           salePrice: new Prisma.Decimal(initialSalePrice),
           salePriceFollowsCost: true,
-          currentStock: new Prisma.Decimal(totalUnits), // Actualizado por la compra
+          currentStock: new Prisma.Decimal(shouldRecordMovement ? totalUnits : 0),
+          minStockAlert: new Prisma.Decimal(dto.minStockAlert || 0),
         },
       });
 
-      // 5. Si compró por paquete, guardar plantilla del empaque
-      if (dto.package) {
+      // 5. Si definió un empaque habitual (con o sin compra inicial), guardar plantilla del empaque
+      if (dto.package && dto.package.packageName && Number(dto.package.unitsCount) > 0) {
         await tx.productPackage.create({
           data: {
             productId: product.id,
-            packageName: dto.package.packageName,
+            packageName: dto.package.packageName.trim(),
             unitsCount: new Prisma.Decimal(dto.package.unitsCount),
-            packageCost: new Prisma.Decimal(dto.package.packageCost),
-            packageSalePrice: new Prisma.Decimal(dto.package.packageCost),
+            packageCost: new Prisma.Decimal(dto.package.packageCost || 0),
+            packageSalePrice: new Prisma.Decimal(dto.package.packageCost || 0),
           },
         });
       }
 
-      // 6. Vincular como Proveedor Principal (isPrimary: true)
-      await tx.productSupplier.create({
-        data: {
-          productId: product.id,
-          supplierId: supplier.id,
-          isPrimary: true,
-          lastUnitCost: new Prisma.Decimal(unitCost),
-          packageDescription: dto.package?.packageName || null,
-        },
-      });
+      // 6. Vincular como Proveedor Principal (isPrimary: true) si se seleccionó
+      if (supplier) {
+        await tx.productSupplier.create({
+          data: {
+            productId: product.id,
+            supplierId: supplier.id,
+            isPrimary: true,
+            lastUnitCost: new Prisma.Decimal(unitCost),
+            packageDescription: dto.package?.packageName || null,
+          },
+        });
+      }
 
-      // 7. Registrar el movimiento de COMPRA en el Kardex
-      const movement = await tx.inventoryMovement.create({
-        data: {
-          tenantId: dto.tenantId,
-          productId: product.id,
-          movementType: "COMPRA",
-          quantityChanged: new Prisma.Decimal(totalUnits),
-          stockAfter: new Prisma.Decimal(totalUnits),
-          unitCost: new Prisma.Decimal(unitCost),
-          totalAmount: new Prisma.Decimal(totalMoney),
-          packageInfo: packageInfoStr,
-          packageName: dto.package?.packageName,
-          unitsPerPackage: dto.package ? new Prisma.Decimal(dto.package.unitsCount) : null,
-          packagesQty: dto.package ? new Prisma.Decimal(dto.package.packagesQty) : null,
-          packageCost: dto.package ? new Prisma.Decimal(dto.package.packageCost) : null,
-          supplierId: supplier.id,
-          supplierNameSnapshot: supplier.name,
-          notes: dto.notes || "Entrada inicial con alta de producto",
-          userId: dto.userId,
-          username: dto.username || "sistema",
-        },
-      });
+      // 6b. Vincular Proveedores Secundarios si se enviaron
+      if (Array.isArray(dto.secondarySupplierIds) && dto.secondarySupplierIds.length > 0) {
+        const uniqueSecondaries = Array.from(
+          new Set(dto.secondarySupplierIds.filter((id) => id && id !== supplier?.id))
+        );
+        for (const secId of uniqueSecondaries) {
+          await tx.productSupplier.create({
+            data: {
+              productId: product.id,
+              supplierId: secId,
+              isPrimary: false,
+            },
+          });
+        }
+      }
+
+      // 7. Registrar el movimiento de COMPRA en el Kardex solo si shouldRecordMovement && totalUnits > 0
+      let movement: any = null;
+      if (shouldRecordMovement && totalUnits > 0) {
+        movement = await tx.inventoryMovement.create({
+          data: {
+            tenantId: dto.tenantId,
+            productId: product.id,
+            movementType: "COMPRA",
+            quantityChanged: new Prisma.Decimal(totalUnits),
+            stockAfter: new Prisma.Decimal(totalUnits),
+            unitCost: new Prisma.Decimal(unitCost),
+            totalAmount: new Prisma.Decimal(totalMoney),
+            packageInfo: packageInfoStr,
+            packageName: dto.package?.packageName,
+            unitsPerPackage: dto.package ? new Prisma.Decimal(dto.package.unitsCount) : null,
+            packagesQty:
+              dto.package && dto.package.packagesQty
+                ? new Prisma.Decimal(dto.package.packagesQty)
+                : null,
+            packageCost: dto.package ? new Prisma.Decimal(dto.package.packageCost) : null,
+            supplierId: supplier?.id || null,
+            supplierNameSnapshot: supplier?.name || null,
+            notes: dto.notes || "Entrada inicial con alta de producto",
+            userId: dto.userId,
+            username: dto.username || "sistema",
+          },
+        });
+      }
 
       // Auditoría
       await AuditService.log(
@@ -176,11 +243,13 @@ export class InventoryService {
           action: "CREATE_PRODUCT",
           entity: "product",
           entityId: product.id,
-          details: `Creación rápida del producto "${product.name}" con compra inicial de ${totalUnits} unidades`,
+          details: movement
+            ? `Creación del producto "${product.name}" con compra inicial de ${totalUnits} ${product.baseUnit}(s)`
+            : `Creación del producto "${product.name}" en catálogo sin movimiento inicial`,
           newValues: {
             systemCode: product.systemCode,
             name: product.name,
-            currentStock: totalUnits,
+            currentStock: shouldRecordMovement ? totalUnits : 0,
             costPrice: unitCost,
           },
         },
@@ -581,6 +650,7 @@ export class InventoryService {
     productId: string,
     dto: {
       supplierId: string;
+      setAsPrimary?: boolean;
       lastUnitCost?: number;
       packageDescription?: string;
       supplierProductCode?: string;
@@ -597,32 +667,43 @@ export class InventoryService {
     });
     if (!supplier) throw new Error("Proveedor no encontrado");
 
-    // Verificar si ya tiene algún proveedor principal asignado
-    const hasPrimary = await prisma.productSupplier.findFirst({
-      where: { productId, isPrimary: true },
-    });
+    return await prisma.$transaction(async (tx) => {
+      const hasPrimary = await tx.productSupplier.findFirst({
+        where: { productId, isPrimary: true },
+      });
 
-    const isPrimary = !hasPrimary; // Si es el primero, nace como principal
+      const shouldBePrimary = Boolean(dto.setAsPrimary) || !hasPrimary;
 
-    return await prisma.productSupplier.upsert({
-      where: {
-        productId_supplierId: { productId, supplierId: dto.supplierId },
-      },
-      update: {
-        lastUnitCost: dto.lastUnitCost !== undefined ? new Prisma.Decimal(dto.lastUnitCost) : undefined,
-        packageDescription: dto.packageDescription?.trim() || null,
-        supplierProductCode: dto.supplierProductCode?.trim() || null,
-        notes: dto.notes?.trim() || null,
-      },
-      create: {
-        productId,
-        supplierId: dto.supplierId,
-        isPrimary,
-        lastUnitCost: dto.lastUnitCost !== undefined ? new Prisma.Decimal(dto.lastUnitCost) : null,
-        packageDescription: dto.packageDescription?.trim() || null,
-        supplierProductCode: dto.supplierProductCode?.trim() || null,
-        notes: dto.notes?.trim() || null,
-      },
+      if (shouldBePrimary) {
+        await tx.productSupplier.updateMany({
+          where: { productId },
+          data: { isPrimary: false },
+        });
+      }
+
+      return await tx.productSupplier.upsert({
+        where: {
+          productId_supplierId: { productId, supplierId: dto.supplierId },
+        },
+        update: {
+          ...(shouldBePrimary ? { isPrimary: true } : {}),
+          lastUnitCost:
+            dto.lastUnitCost !== undefined ? new Prisma.Decimal(dto.lastUnitCost) : undefined,
+          packageDescription: dto.packageDescription?.trim() || undefined,
+          supplierProductCode: dto.supplierProductCode?.trim() || undefined,
+          notes: dto.notes?.trim() || undefined,
+        },
+        create: {
+          productId,
+          supplierId: dto.supplierId,
+          isPrimary: shouldBePrimary,
+          lastUnitCost:
+            dto.lastUnitCost !== undefined ? new Prisma.Decimal(dto.lastUnitCost) : null,
+          packageDescription: dto.packageDescription?.trim() || null,
+          supplierProductCode: dto.supplierProductCode?.trim() || null,
+          notes: dto.notes?.trim() || null,
+        },
+      });
     });
   }
 

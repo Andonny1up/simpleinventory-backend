@@ -11,7 +11,12 @@ export function createProductRouter(): Router {
   router.get("/", requirePermission("read_inventory"), ProductController.listProducts);
   router.get("/:id", requirePermission("read_inventory"), ProductController.getProductById);
 
-  // Flujo estrella: Creación rápida con compra inicial y proveedor principal
+  // Creación de producto (con o sin compra inicial, desde Proveedor o desde Catálogo)
+  router.post(
+    "/",
+    requirePermission("create_inventory"),
+    ProductController.createQuickWithPurchase
+  );
   router.post(
     "/quick-with-purchase",
     requirePermission("create_inventory"),

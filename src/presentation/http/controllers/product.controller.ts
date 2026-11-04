@@ -93,7 +93,14 @@ export class ProductController {
 
   static async linkSupplier(req: AuthenticatedRequest, res: Response) {
     try {
-      const { supplierId, lastUnitCost, packageDescription, supplierProductCode, notes } = req.body;
+      const {
+        supplierId,
+        setAsPrimary,
+        lastUnitCost,
+        packageDescription,
+        supplierProductCode,
+        notes,
+      } = req.body;
       if (!supplierId) {
         return res.status(400).json({
           success: false,
@@ -102,6 +109,7 @@ export class ProductController {
       }
       const link = await InventoryService.linkSupplier(req.tenantId!, String(req.params.id), {
         supplierId,
+        setAsPrimary: Boolean(setAsPrimary),
         lastUnitCost: lastUnitCost !== undefined ? Number(lastUnitCost) : undefined,
         packageDescription,
         supplierProductCode,

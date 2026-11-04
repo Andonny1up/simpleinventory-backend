@@ -69,20 +69,28 @@ export class SupplierService {
       where: { id, tenantId },
       include: {
         products: {
+          orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
           include: {
             product: {
               select: {
                 id: true,
                 systemCode: true,
                 name: true,
+                barcode: true,
                 baseUnit: true,
                 currentStock: true,
                 costPrice: true,
                 lastPurchaseCost: true,
                 salePrice: true,
+                minStockAlert: true,
+                isActive: true,
+                packages: true,
               },
             },
           },
+        },
+        _count: {
+          select: { products: true, movements: true },
         },
       },
     });
@@ -98,6 +106,7 @@ export class SupplierService {
    * Crear proveedor
    */
   static async createSupplier(tenantId: string, dto: CreateSupplierDTO) {
+    const rType = dto.restockType || "monthly_day";
     return await prisma.supplier.create({
       data: {
         tenantId,
@@ -106,11 +115,20 @@ export class SupplierService {
         phone: dto.phone?.trim() || null,
         email: dto.email?.trim() || null,
         address: dto.address?.trim() || null,
-        restockType: dto.restockType || "monthly_day",
-        restockDay: dto.restockDay !== undefined && dto.restockDay !== null ? Number(dto.restockDay) : null,
-        restockDate: dto.restockDate ? new Date(dto.restockDate) : null,
+        restockType: rType,
+        restockDay:
+          rType === "monthly_day" && dto.restockDay !== undefined && dto.restockDay !== null
+            ? Number(dto.restockDay)
+            : null,
+        restockDate:
+          rType === "specific_date" && dto.restockDate ? new Date(dto.restockDate) : null,
         notes: dto.notes?.trim() || null,
         status: dto.status || "ACTIVE",
+      },
+      include: {
+        _count: {
+          select: { products: true, movements: true },
+        },
       },
     });
   }
