@@ -57,11 +57,10 @@ export class ScoutService {
    * Listar lugares relevados del tenant
    */
   static async listPlaces(tenantId: string, search?: string) {
-    return await prisma.priceScoutPlace.findMany({
+    const places = await prisma.priceScoutPlace.findMany({
       where: {
         tenantId,
         isActive: true,
-        ...(search ? { name: { contains: search.trim() } } : {}),
       },
       orderBy: { name: "asc" },
       include: {
@@ -70,6 +69,10 @@ export class ScoutService {
         },
       },
     });
+
+    if (!search || !search.trim()) return places;
+    const q = search.trim().toLowerCase();
+    return places.filter((p) => p.name.toLowerCase().includes(q));
   }
 
   /**
@@ -109,6 +112,12 @@ export class ScoutService {
    * Eliminar lugar (baja física o eliminación)
    */
   static async deletePlace(tenantId: string, id: string) {
+    const place = await prisma.priceScoutPlace.findFirst({
+      where: { id, tenantId },
+    });
+    if (!place) {
+      throw new Error("Lugar no encontrado o no pertenece a este negocio");
+    }
     return await prisma.priceScoutPlace.delete({
       where: { id },
     });
@@ -168,7 +177,6 @@ export class ScoutService {
     const notes = await prisma.priceScoutNote.findMany({
       where: {
         tenantId,
-        ...(cleanSearch ? { productKey: { contains: cleanSearch } } : {}),
       },
       select: {
         productName: true,
@@ -180,6 +188,14 @@ export class ScoutService {
       },
       orderBy: { createdAt: "desc" },
     });
+
+    const filtered = cleanSearch
+      ? notes.filter(
+          (n) =>
+            n.productKey.includes(cleanSearch) ||
+            normalizeKey(n.productName).includes(cleanSearch)
+        )
+      : notes;
 
     const map = new Map<
       string,
@@ -193,7 +209,7 @@ export class ScoutService {
       }
     >();
 
-    for (const n of notes) {
+    for (const n of filtered) {
       if (!map.has(n.productKey)) {
         map.set(n.productKey, {
           productKey: n.productKey,
@@ -249,6 +265,12 @@ export class ScoutService {
    * Eliminar nota rápida
    */
   static async deleteNote(tenantId: string, id: string) {
+    const note = await prisma.priceScoutNote.findFirst({
+      where: { id, tenantId },
+    });
+    if (!note) {
+      throw new Error("Nota de precio no encontrada o no pertenece a este negocio");
+    }
     return await prisma.priceScoutNote.delete({
       where: { id },
     });
@@ -264,7 +286,6 @@ export class ScoutService {
     const notes = await prisma.priceScoutNote.findMany({
       where: {
         tenantId,
-        ...(cleanKey ? { productKey: { contains: cleanKey } } : {}),
       },
       orderBy: { normalizedUnitPrice: "asc" },
       include: {
@@ -273,7 +294,15 @@ export class ScoutService {
       },
     });
 
-    const comparisons = notes.map((n) => ({
+    const filtered = cleanKey
+      ? notes.filter(
+          (n) =>
+            n.productKey.includes(cleanKey) ||
+            normalizeKey(n.productName).includes(cleanKey)
+        )
+      : notes;
+
+    const comparisons = filtered.map((n) => ({
       noteId: n.id,
       placeId: n.place.id,
       placeName: n.place.name,
