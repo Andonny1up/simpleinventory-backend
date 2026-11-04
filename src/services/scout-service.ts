@@ -1,13 +1,9 @@
 import { prisma } from "../infrastructure/database/prisma-client";
 import { Prisma } from "@prisma/client";
-
-function normalizeKey(str: string): string {
-  return str
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim();
-}
+import {
+  normalizeScoutProductKey as normalizeKey,
+  calculateScoutNormalizedUnitPrice,
+} from "../domain/scout-rules";
 
 export interface CreateScoutPlaceDTO {
   tenantId: string;
@@ -130,9 +126,11 @@ export class ScoutService {
       throw new Error("Lugar de relevamiento no encontrado");
     }
 
-    const qty = Number(dto.quantity) > 0 ? Number(dto.quantity) : 1;
     const price = Number(dto.price);
-    const normalizedUnitPrice = price / qty;
+    const { finalQuantity: qty, normalizedUnitPrice } = calculateScoutNormalizedUnitPrice(
+      price,
+      dto.quantity
+    );
     const productKey = normalizeKey(dto.productName);
 
     // Si ya existe alguna nota con este producto en el tenant, reutilizamos su nombre canónico

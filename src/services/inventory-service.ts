@@ -1,6 +1,11 @@
 import { prisma } from "../infrastructure/database/prisma-client";
 import { Prisma } from "@prisma/client";
 import { AuditService } from "./audit-service";
+import {
+  calculatePurchaseValuation,
+  calculateWeightedAverageCostDomain,
+  calculateConsumptionValuationDomain,
+} from "../domain/inventory-rules";
 
 export interface PackageInput {
   packageName: string; // ej: "Caja x 12"
@@ -88,23 +93,12 @@ export class InventoryService {
         categoryId = generalCat.id;
       }
 
-      // 3. Cálculos de compra (por paquete o unidades sueltas)
-      let totalUnits = 0;
-      let totalMoney = 0;
-      let unitCost = 0;
-      let packageInfoStr: string | null = null;
-
-      if (dto.package && dto.package.unitsCount > 0 && dto.package.packagesQty > 0) {
-        totalUnits = dto.package.unitsCount * dto.package.packagesQty;
-        totalMoney = dto.package.packageCost * dto.package.packagesQty;
-        unitCost = totalMoney / totalUnits;
-        packageInfoStr = `${dto.package.packagesQty} ${dto.package.packageName} (x${dto.package.unitsCount})`;
-      } else {
-        totalUnits = dto.directQuantity || 0;
-        unitCost = dto.directUnitCost || 0;
-        totalMoney = totalUnits * unitCost;
-        packageInfoStr = `${totalUnits} unidades sueltas`;
-      }
+      // 3. Cálculos de compra mediante regla pura de dominio (por paquete o unidades sueltas)
+      const { totalUnits, totalMoney, unitCost, packageInfoStr } = calculatePurchaseValuation({
+        package: dto.package,
+        directQuantity: dto.directQuantity,
+        directUnitCost: dto.directUnitCost,
+      });
 
       const systemCode = await this.generateSystemCode(tx, dto.tenantId, dto.name);
       const initialSalePrice = dto.salePrice !== undefined ? dto.salePrice : unitCost;
@@ -227,29 +221,28 @@ export class InventoryService {
       });
       if (!supplier) throw new Error("Proveedor no encontrado");
 
-      let boughtUnits = 0;
-      let totalCost = 0;
-      let unitCost = 0;
-      let packageInfoStr: string | null = null;
-
-      if (dto.package && dto.package.unitsCount > 0 && dto.package.packagesQty > 0) {
-        boughtUnits = dto.package.unitsCount * dto.package.packagesQty;
-        totalCost = dto.package.packageCost * dto.package.packagesQty;
-        unitCost = totalCost / boughtUnits;
-        packageInfoStr = `${dto.package.packagesQty} ${dto.package.packageName} (x${dto.package.unitsCount})`;
-      } else {
-        boughtUnits = dto.directQuantity || 0;
-        unitCost = dto.directUnitCost || 0;
-        totalCost = boughtUnits * unitCost;
-        packageInfoStr = `${boughtUnits} unidades sueltas`;
-      }
+      const {
+        totalUnits: boughtUnits,
+        totalMoney: totalCost,
+        unitCost,
+        packageInfoStr,
+      } = calculatePurchaseValuation({
+        package: dto.package,
+        directQuantity: dto.directQuantity,
+        directUnitCost: dto.directUnitCost,
+      });
 
       const prevStock = Number(product.currentStock);
       const prevCost = Number(product.costPrice);
-      const newStock = prevStock + boughtUnits;
 
-      // Costo Promedio Ponderado
-      const newWeightedCost = newStock > 0 ? (prevStock * prevCost + totalCost) / newStock : unitCost;
+      // Costo Promedio Ponderado mediante regla pura de dominio
+      const { newStock, newWeightedCost } = calculateWeightedAverageCostDomain({
+        previousStock: prevStock,
+        previousCostPrice: prevCost,
+        boughtUnits,
+        totalPurchaseCost: totalCost,
+        purchaseUnitCost: unitCost,
+      });
 
       // Actualizar producto
       const updateData: any = {
@@ -337,13 +330,11 @@ export class InventoryService {
       if (!product) throw new Error("Producto no encontrado");
 
       const prevStock = Number(product.currentStock);
-      if (prevStock < dto.quantity) {
-        throw new Error(`Stock insuficiente. Stock actual: ${prevStock}, requerido: ${dto.quantity}`);
-      }
-
-      const newStock = prevStock - dto.quantity;
-      const unitCost = Number(product.costPrice);
-      const totalAmount = dto.quantity * unitCost;
+      const { newStock, unitCost, totalAmount } = calculateConsumptionValuationDomain({
+        currentStock: prevStock,
+        currentCostPrice: Number(product.costPrice),
+        quantity: dto.quantity,
+      });
 
       // Descontar stock
       await tx.product.update({

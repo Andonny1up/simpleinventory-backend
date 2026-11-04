@@ -1,5 +1,7 @@
 import bcrypt from "bcryptjs";
-import { prisma } from "../infrastructure/database/prisma-client";
+import { UserRepository } from "../infrastructure/repositories/user.repository";
+import { RoleRepository } from "../infrastructure/repositories/role.repository";
+import { assertSafeUserUpdate } from "../domain/security-rules";
 
 export interface CreateTenantUserDTO {
   tenantId: string;
@@ -22,32 +24,7 @@ export interface UpdateTenantUserDTO {
 
 export class UserService {
   static async listTenantUsers(tenantId: string) {
-    const users = await prisma.user.findMany({
-      where: { tenantId },
-      orderBy: [{ isTenantOwner: "desc" }, { createdAt: "asc" }],
-      select: {
-        id: true,
-        tenantId: true,
-        username: true,
-        email: true,
-        name: true,
-        roleId: true,
-        isActive: true,
-        isTenantOwner: true,
-        mustChangePassword: true,
-        createdAt: true,
-        role: {
-          select: { id: true, name: true },
-        },
-        directPermissions: {
-          include: {
-            permission: {
-              select: { id: true, tag: true, name: true },
-            },
-          },
-        },
-      },
-    });
+    const users = await UserRepository.findByTenant(tenantId);
 
     return users.map((u) => ({
       id: u.id,
@@ -74,56 +51,38 @@ export class UserService {
       .trim()
       .replace(/[^a-z0-9._-]/g, "");
 
-    // Verificar unicidad global del correo para el login unificado por email
-    const existingEmail = await prisma.user.findFirst({
-      where: { email: cleanEmail },
-    });
+    const existingEmail = await UserRepository.findByEmailGlobal(cleanEmail);
     if (existingEmail) {
       throw new Error(`El correo electrónico "${cleanEmail}" ya está registrado`);
     }
 
-    // Garantizar username único dentro del tenant
     let finalUsername = baseUsername || "usuario";
-    const existingUsername = await prisma.user.findUnique({
-      where: {
-        tenantId_username: {
-          tenantId: dto.tenantId,
-          username: finalUsername,
-        },
-      },
-    });
+    const existingUsername = await UserRepository.findByUsernameInTenant(
+      dto.tenantId,
+      finalUsername
+    );
     if (existingUsername) {
       finalUsername = `${finalUsername}_${Math.floor(100 + Math.random() * 900)}`;
     }
 
     let targetRoleId = dto.roleId || null;
     if (!targetRoleId) {
-      const defaultRole = await prisma.role.findFirst({
-        where: { tenantId: dto.tenantId },
-        orderBy: { isSystemRole: "asc" },
-      });
+      const defaultRole = await RoleRepository.findDefaultRoleForTenant(dto.tenantId);
       targetRoleId = defaultRole?.id || null;
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
 
-    const created = await prisma.user.create({
-      data: {
-        tenantId: dto.tenantId,
-        name: dto.name.trim(),
-        email: cleanEmail,
-        username: finalUsername,
-        passwordHash,
-        roleId: targetRoleId,
-        isActive: dto.isActive !== undefined ? dto.isActive : true,
-        isTenantOwner: false,
-        mustChangePassword: true,
-      },
-      include: {
-        role: {
-          select: { id: true, name: true },
-        },
-      },
+    const created = await UserRepository.create({
+      tenantId: dto.tenantId,
+      name: dto.name.trim(),
+      email: cleanEmail,
+      username: finalUsername,
+      passwordHash,
+      roleId: targetRoleId,
+      isActive: dto.isActive !== undefined ? dto.isActive : true,
+      isTenantOwner: false,
+      mustChangePassword: true,
     });
 
     return {
@@ -140,30 +99,20 @@ export class UserService {
     dto: UpdateTenantUserDTO,
     currentUserId?: string
   ) {
-    const user = await prisma.user.findFirst({
-      where: { id: userId, tenantId },
-    });
+    const user = await UserRepository.findByIdAndTenant(userId, tenantId);
     if (!user) {
       throw new Error("Usuario no encontrado en este negocio");
     }
 
-    const isEditingSelf = Boolean(currentUserId && userId === currentUserId);
+    assertSafeUserUpdate({
+      targetUserId: userId,
+      currentUserId,
+      isTargetTenantOwner: user.isTenantOwner,
+      requestedIsActive: dto.isActive,
+      requestedPassword: dto.password,
+    });
 
-    if (user.isTenantOwner && dto.isActive === false) {
-      throw new Error("No se puede desactivar al usuario dueño principal del negocio");
-    }
-
-    if (isEditingSelf && dto.isActive === false) {
-      throw new Error("No puedes desactivar tu propia cuenta en sesión");
-    }
-
-    if (isEditingSelf && dto.password && dto.password.trim()) {
-      throw new Error(
-        "Por seguridad, no puedes cambiar tu propia contraseña desde el módulo de usuarios. Usa la opción 'Cambiar Contraseña' en tu perfil de la barra superior."
-      );
-    }
-
-    const updateData: any = {};
+    const updateData: Record<string, any> = {};
 
     if (dto.name !== undefined && dto.name.trim()) {
       updateData.name = dto.name.trim();
@@ -172,9 +121,7 @@ export class UserService {
     if (dto.email !== undefined && dto.email.trim()) {
       const cleanEmail = dto.email.toLowerCase().trim();
       if (cleanEmail !== user.email) {
-        const dupEmail = await prisma.user.findFirst({
-          where: { email: cleanEmail, id: { not: userId } },
-        });
+        const dupEmail = await UserRepository.findByEmailGlobal(cleanEmail, userId);
         if (dupEmail) {
           throw new Error(`El correo electrónico "${cleanEmail}" ya está en uso por otro usuario`);
         }
@@ -188,14 +135,7 @@ export class UserService {
         .trim()
         .replace(/[^a-z0-9._-]/g, "");
       if (cleanUsername && cleanUsername !== user.username) {
-        const dupUser = await prisma.user.findUnique({
-          where: {
-            tenantId_username: {
-              tenantId,
-              username: cleanUsername,
-            },
-          },
-        });
+        const dupUser = await UserRepository.findByUsernameInTenant(tenantId, cleanUsername);
         if (dupUser && dupUser.id !== userId) {
           throw new Error(`El nombre de usuario "@${cleanUsername}" ya está en uso en este negocio`);
         }
@@ -212,23 +152,11 @@ export class UserService {
     }
 
     if (dto.password && dto.password.trim()) {
-      if (dto.password.trim().length < 6) {
-        throw new Error("La nueva contraseña debe tener al menos 6 caracteres");
-      }
       updateData.passwordHash = await bcrypt.hash(dto.password.trim(), 10);
       updateData.mustChangePassword = true;
     }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-      include: {
-        role: { select: { id: true, name: true } },
-        directPermissions: {
-          include: { permission: { select: { id: true, tag: true } } },
-        },
-      },
-    });
+    const updated = await UserRepository.update(userId, updateData);
 
     return {
       id: updated.id,
@@ -257,9 +185,7 @@ export class UserService {
       throw new Error("No puedes eliminar tu propio usuario en sesión");
     }
 
-    const user = await prisma.user.findFirst({
-      where: { id: userId, tenantId },
-    });
+    const user = await UserRepository.findByIdAndTenant(userId, tenantId);
     if (!user) {
       throw new Error("Usuario no encontrado en este negocio");
     }
@@ -267,25 +193,12 @@ export class UserService {
       throw new Error("No se puede eliminar al usuario dueño principal del negocio");
     }
 
-    await prisma.user.delete({
-      where: { id: userId },
-    });
-
+    await UserRepository.delete(userId);
     return { id: userId };
   }
 
   static async getUserDirectPermissions(tenantId: string, userId: string) {
-    const user = await prisma.user.findFirst({
-      where: { id: userId, tenantId },
-      include: {
-        directPermissions: {
-          include: {
-            permission: true,
-          },
-        },
-      },
-    });
-
+    const user = await UserRepository.findByIdAndTenant(userId, tenantId);
     if (!user) {
       throw new Error("Usuario no encontrado");
     }
@@ -307,35 +220,16 @@ export class UserService {
       throw new Error("Por seguridad, no puedes modificar tus propios permisos directos");
     }
 
-    const user = await prisma.user.findFirst({
-      where: { id: userId, tenantId },
-    });
-
+    const user = await UserRepository.findByIdAndTenant(userId, tenantId);
     if (!user) {
       throw new Error("Usuario no encontrado en este negocio");
     }
 
-    const validPerms = await prisma.permission.findMany({
-      where: {
-        OR: [{ id: { in: permissionIds } }, { tag: { in: permissionIds } }],
-      },
-      select: { id: true, tag: true },
-    });
-
-    await prisma.$transaction(async (tx) => {
-      await tx.userDirectPermission.deleteMany({
-        where: { userId },
-      });
-
-      if (validPerms.length > 0) {
-        await tx.userDirectPermission.createMany({
-          data: validPerms.map((p) => ({
-            userId,
-            permissionId: p.id,
-          })),
-        });
-      }
-    });
+    const validPerms = await RoleRepository.findPermissionsByIdsOrTags(permissionIds);
+    await UserRepository.replaceDirectPermissions(
+      userId,
+      validPerms.map((p) => p.id)
+    );
 
     return {
       permissionIds: validPerms.map((p) => p.id),
