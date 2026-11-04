@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { env } from "../../../infrastructure/config/env";
+import { prisma } from "../../../infrastructure/database/prisma-client";
+import { mergeUserEffectivePermissions } from "../../../domain/security-rules";
 
 export interface TenantUserPayload {
   scope: "tenant";
@@ -82,24 +84,85 @@ export function requirePlatformAuth(req: AuthenticatedRequest, res: Response, ne
   }
 }
 
+/**
+ * Middleware reutilizable de autorización por permisos en tiempo real.
+ * Uso en rutas:
+ *   router.post("/", requirePermission("create_users"), UserController.createUser);
+ *   router.post("/quick-with-purchase", requirePermission("create_inventory"), ProductController.createQuickWithPurchase);
+ *
+ * Verifica en tiempo real contra la BD que:
+ * 1. El usuario y su negocio (Tenant) sigan activos.
+ * 2. El usuario sea dueño (`isTenantOwner`), tenga el rol `Administrador`, o posea el permiso
+ *    en su rol actual o en sus permisos directos (`UserDirectPermission`).
+ */
 export function requirePermission(...permissionTags: string[]) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ success: false, error: { message: "No autenticado" } });
     }
-    if (req.user.isTenantOwner) {
-      return next(); // Dueño del tenant tiene acceso completo
+
+    try {
+      const dbUser = await prisma.user.findUnique({
+        where: { id: req.user.userId },
+        include: {
+          tenant: { select: { isActive: true, suspendedAt: true } },
+          role: {
+            include: {
+              permissions: {
+                include: { permission: { select: { tag: true } } },
+              },
+            },
+          },
+          directPermissions: {
+            include: { permission: { select: { tag: true } } },
+          },
+        },
+      });
+
+      if (!dbUser || !dbUser.isActive) {
+        return res.status(401).json({
+          success: false,
+          error: { code: "USER_INACTIVE", message: "Tu cuenta de usuario está inactiva o fue eliminada" },
+        });
+      }
+
+      if (!dbUser.tenant.isActive || dbUser.tenant.suspendedAt) {
+        return res.status(403).json({
+          success: false,
+          error: { code: "TENANT_SUSPENDED", message: "El negocio se encuentra actualmente en pausa o suspendido" },
+        });
+      }
+
+      const rolePerms = dbUser.role?.permissions.map((rp) => rp.permission.tag) || [];
+      const directPerms = dbUser.directPermissions.map((dp) => dp.permission.tag) || [];
+      const livePermissions = mergeUserEffectivePermissions(rolePerms, directPerms);
+
+      // Actualizar permisos vivos en req.user para el resto del ciclo de la petición
+      req.user.permissions = livePermissions;
+      req.user.isTenantOwner = dbUser.isTenantOwner;
+      req.user.roleId = dbUser.roleId;
+
+      if (dbUser.isTenantOwner || dbUser.role?.name.toLowerCase() === "administrador") {
+        return next();
+      }
+
+      const hasAny = permissionTags.some((tag) => livePermissions.includes(tag));
+      if (hasAny) {
+        return next();
+      }
+
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "FORBIDDEN",
+          message: `Acceso denegado. Requiere permiso: ${permissionTags.join(" o ")}`,
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: { message: "Error al verificar permisos de seguridad" },
+      });
     }
-    const hasAny = permissionTags.some((tag) => req.user!.permissions.includes(tag));
-    if (hasAny) {
-      return next();
-    }
-    return res.status(403).json({
-      success: false,
-      error: {
-        code: "FORBIDDEN",
-        message: `Requiere permiso: ${permissionTags.join(" o ")}`,
-      },
-    });
   };
 }
