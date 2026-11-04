@@ -500,10 +500,10 @@ export class InventoryService {
             }
           : {}),
       },
-      orderBy: { name: "asc" },
+      orderBy: { createdAt: "desc" },
       include: {
         category: { select: { id: true, name: true, businessCode: true } },
-        packages: true,
+        packages: { orderBy: { createdAt: "asc" } },
         suppliers: {
           include: {
             supplier: {
@@ -523,7 +523,7 @@ export class InventoryService {
       where: { id, tenantId },
       include: {
         category: { select: { id: true, name: true, businessCode: true } },
-        packages: true,
+        packages: { orderBy: { createdAt: "asc" } },
         suppliers: {
           include: {
             supplier: {
@@ -596,12 +596,15 @@ export class InventoryService {
       });
 
       // Si se enviaron empaques/grupos (ej. Caja de 20 unidades por $4,000), sincronizarlos
+      // El primer empaque del arreglo queda como el empaque por defecto (createdAt secuencial)
       if (Array.isArray(dto.packages)) {
         await tx.productPackage.deleteMany({
           where: { productId: id },
         });
 
-        for (const pkg of dto.packages) {
+        const baseTime = Date.now();
+        for (let idx = 0; idx < dto.packages.length; idx++) {
+          const pkg = dto.packages[idx];
           if (pkg.packageName && Number(pkg.unitsCount) > 0) {
             await tx.productPackage.create({
               data: {
@@ -610,6 +613,7 @@ export class InventoryService {
                 unitsCount: new Prisma.Decimal(pkg.unitsCount),
                 packageCost: new Prisma.Decimal(pkg.packageCost || 0),
                 packageSalePrice: new Prisma.Decimal(pkg.packageCost || 0),
+                createdAt: new Date(baseTime + idx * 1000),
               },
             });
           }
@@ -987,6 +991,16 @@ export class InventoryService {
       throw new Error("Debes agregar al menos un producto en la hoja de entrada.");
     }
 
+    const seenEntryIds = new Set<string>();
+    for (const it of dto.items) {
+      if (seenEntryIds.has(it.productId)) {
+        throw new Error(
+          "No puedes repetir el mismo producto varias veces en una misma hoja de entrada. Unifica la cantidad en una sola fila."
+        );
+      }
+      seenEntryIds.add(it.productId);
+    }
+
     const movType = dto.movementType === "AJUSTE" ? "AJUSTE" : "COMPRA";
     const effectiveCreatedAt = this.resolveMovementDateTime(dto.movementDate);
     const batchCode = this.buildBatchCode("ENT");
@@ -1178,6 +1192,16 @@ export class InventoryService {
   }) {
     if (!Array.isArray(dto.items) || dto.items.length === 0) {
       throw new Error("Debes agregar al menos un producto en la hoja de salida.");
+    }
+
+    const seenExitIds = new Set<string>();
+    for (const it of dto.items) {
+      if (seenExitIds.has(it.productId)) {
+        throw new Error(
+          "No puedes repetir el mismo producto varias veces en una misma hoja de salida. Unifica la cantidad en una sola fila."
+        );
+      }
+      seenExitIds.add(it.productId);
     }
 
     const allowedTypes = ["CONSUMO", "MERMA", "AJUSTE", "VENTA"] as const;
