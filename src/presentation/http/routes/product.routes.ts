@@ -7,6 +7,24 @@ export function createProductRouter(): Router {
 
   router.use(requireTenantAuth);
 
+  // Categorías de Productos (antes de /:id para evitar colisión de ruta)
+  router.get("/categories", requirePermission("read_inventory"), ProductController.listCategories);
+  router.post(
+    "/categories",
+    requirePermission("create_inventory"),
+    ProductController.createCategory
+  );
+  router.put(
+    "/categories/:categoryId",
+    requirePermission("edit_inventory"),
+    ProductController.updateCategory
+  );
+  router.delete(
+    "/categories/:categoryId",
+    requirePermission("delete_inventory"),
+    ProductController.deleteCategory
+  );
+
   // Listar y detalle
   router.get("/", requirePermission("read_inventory"), ProductController.listProducts);
   router.get("/:id", requirePermission("read_inventory"), ProductController.getProductById);

@@ -5,6 +5,7 @@ import {
   calculatePurchaseValuation,
   calculateWeightedAverageCostDomain,
   calculateConsumptionValuationDomain,
+  validateMovementReversalDomain,
 } from "../domain/inventory-rules";
 
 export interface PackageInput {
@@ -541,7 +542,8 @@ export class InventoryService {
   }
 
   /**
-   * Actualizar datos descriptivos del producto
+   * Actualizar datos descriptivos del producto, alerta de stock, categoría y empaques/grupos.
+   * El código único (systemCode) JAMÁS cambia aunque cambie la categoría o el nombre.
    */
   static async updateProduct(
     tenantId: string,
@@ -557,6 +559,11 @@ export class InventoryService {
       salePrice?: number;
       minStockAlert?: number;
       imageBase64?: string;
+      packages?: Array<{
+        packageName: string;
+        unitsCount: number;
+        packageCost?: number;
+      }>;
     }
   ) {
     const existing = await prisma.product.findFirst({
@@ -570,9 +577,10 @@ export class InventoryService {
     if (dto.name !== undefined) updateData.name = dto.name.trim();
     if (dto.description !== undefined) updateData.description = dto.description.trim() || null;
     if (dto.barcode !== undefined) updateData.barcode = dto.barcode.trim() || null;
-    if (dto.categoryId !== undefined) updateData.categoryId = dto.categoryId;
+    if (dto.categoryId !== undefined && dto.categoryId) updateData.categoryId = dto.categoryId;
     if (dto.baseUnit !== undefined) updateData.baseUnit = dto.baseUnit.trim();
-    if (dto.minStockAlert !== undefined) updateData.minStockAlert = new Prisma.Decimal(dto.minStockAlert);
+    if (dto.minStockAlert !== undefined)
+      updateData.minStockAlert = new Prisma.Decimal(dto.minStockAlert);
     if (dto.imageBase64 !== undefined) updateData.imageBase64 = dto.imageBase64;
 
     // Si se modifica manualmente el precio de venta, se desactiva el seguimiento automático
@@ -581,9 +589,34 @@ export class InventoryService {
       updateData.salePriceFollowsCost = false;
     }
 
-    const updated = await prisma.product.update({
-      where: { id },
-      data: updateData,
+    const updated = await prisma.$transaction(async (tx) => {
+      const prod = await tx.product.update({
+        where: { id },
+        data: updateData,
+      });
+
+      // Si se enviaron empaques/grupos (ej. Caja de 20 unidades por $4,000), sincronizarlos
+      if (Array.isArray(dto.packages)) {
+        await tx.productPackage.deleteMany({
+          where: { productId: id },
+        });
+
+        for (const pkg of dto.packages) {
+          if (pkg.packageName && Number(pkg.unitsCount) > 0) {
+            await tx.productPackage.create({
+              data: {
+                productId: id,
+                packageName: pkg.packageName.trim(),
+                unitsCount: new Prisma.Decimal(pkg.unitsCount),
+                packageCost: new Prisma.Decimal(pkg.packageCost || 0),
+                packageSalePrice: new Prisma.Decimal(pkg.packageCost || 0),
+              },
+            });
+          }
+        }
+      }
+
+      return prod;
     });
 
     // Auditoría de cambios (previene fraudes / modificaciones ocultas)
@@ -597,19 +630,21 @@ export class InventoryService {
       details: `Modificación de datos del producto "${existing.name}" (${existing.systemCode})`,
       oldValues: {
         name: existing.name,
+        categoryId: existing.categoryId,
         barcode: existing.barcode,
         salePrice: Number(existing.salePrice),
         minStockAlert: Number(existing.minStockAlert),
       },
       newValues: {
         name: updated.name,
+        categoryId: updated.categoryId,
         barcode: updated.barcode,
         salePrice: Number(updated.salePrice),
         minStockAlert: Number(updated.minStockAlert),
       },
     });
 
-    return updated;
+    return await this.getProductById(tenantId, id);
   }
 
   /**
@@ -767,6 +802,598 @@ export class InventoryService {
         supplier: { select: { id: true, name: true } },
         user: { select: { id: true, name: true, username: true } },
       },
+    });
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // CATEGORÍAS DE PRODUCTOS (El systemCode del producto nunca depende de la categoría)
+  // ─────────────────────────────────────────────────────────────
+
+  static async listCategories(tenantId: string) {
+    // Garantizar que exista siempre la categoría General
+    let generalCat = await prisma.category.findFirst({
+      where: { tenantId, businessCode: "GEN" },
+    });
+    if (!generalCat) {
+      generalCat = await prisma.category.create({
+        data: { tenantId, name: "General", businessCode: "GEN" },
+      });
+    }
+
+    return await prisma.category.findMany({
+      where: { tenantId },
+      orderBy: { name: "asc" },
+      include: {
+        _count: {
+          select: { products: { where: { isActive: true } } },
+        },
+      },
+    });
+  }
+
+  static async createCategory(
+    tenantId: string,
+    dto: { name: string; businessCode?: string; userId?: string; username?: string }
+  ) {
+    const cleanName = dto.name?.trim();
+    if (!cleanName) throw new Error("El nombre de la categoría es obligatorio");
+
+    const existingName = await prisma.category.findFirst({
+      where: { tenantId, name: cleanName },
+    });
+    if (existingName) {
+      throw new Error(`Ya existe una categoría llamada "${cleanName}"`);
+    }
+
+    const baseCode =
+      dto.businessCode?.trim().toUpperCase() ||
+      cleanName
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-zA-Z0-9]/g, "")
+        .substring(0, 4)
+        .toUpperCase() ||
+      "CAT";
+
+    const code = `${baseCode}-${Math.floor(100 + Math.random() * 900)}`;
+
+    const created = await prisma.category.create({
+      data: {
+        tenantId,
+        name: cleanName,
+        businessCode: code,
+      },
+      include: {
+        _count: {
+          select: { products: { where: { isActive: true } } },
+        },
+      },
+    });
+
+    await AuditService.log({
+      tenantId,
+      userId: dto.userId,
+      username: dto.username || "sistema",
+      action: "CREATE_CATEGORY",
+      entity: "category",
+      entityId: created.id,
+      details: `Creación de categoría de inventario "${created.name}"`,
+    });
+
+    return created;
+  }
+
+  static async updateCategory(
+    tenantId: string,
+    categoryId: string,
+    dto: { name: string; userId?: string; username?: string }
+  ) {
+    const cleanName = dto.name?.trim();
+    if (!cleanName) throw new Error("El nombre de la categoría es obligatorio");
+
+    const cat = await prisma.category.findFirst({
+      where: { id: categoryId, tenantId },
+    });
+    if (!cat) throw new Error("Categoría no encontrada");
+
+    const updated = await prisma.category.update({
+      where: { id: categoryId },
+      data: { name: cleanName },
+      include: {
+        _count: {
+          select: { products: { where: { isActive: true } } },
+        },
+      },
+    });
+
+    return updated;
+  }
+
+  static async deleteCategory(tenantId: string, categoryId: string) {
+    const cat = await prisma.category.findFirst({
+      where: { id: categoryId, tenantId },
+    });
+    if (!cat) throw new Error("Categoría no encontrada");
+    if (cat.businessCode === "GEN") {
+      throw new Error("La categoría General por defecto no se puede eliminar.");
+    }
+
+    let generalCat = await prisma.category.findFirst({
+      where: { tenantId, businessCode: "GEN" },
+    });
+    if (!generalCat) {
+      generalCat = await prisma.category.create({
+        data: { tenantId, name: "General", businessCode: "GEN" },
+      });
+    }
+
+    await prisma.$transaction([
+      prisma.product.updateMany({
+        where: { tenantId, categoryId },
+        data: { categoryId: generalCat.id },
+      }),
+      prisma.category.delete({
+        where: { id: categoryId },
+      }),
+    ]);
+
+    return { message: "Categoría eliminada y productos reasignados a General" };
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // MOVIMIENTOS EN LOTE (HOJA TIPO EXCEL) + ANULACIÓN CON CANDADO
+  // ─────────────────────────────────────────────────────────────
+
+  private static resolveMovementDateTime(movementDate?: string): Date {
+    const now = new Date();
+    if (!movementDate) return now;
+    const raw = String(movementDate).split("T")[0];
+    const [y, m, d] = raw.split("-").map(Number);
+    if (!y || !m || !d) return now;
+    // Conserva la hora, minutos y segundos exactos del registro actual
+    return new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+  }
+
+  private static buildBatchCode(prefix: "ENT" | "SAL"): string {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+      now.getHours()
+    )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    return `LOTE-${prefix}-${stamp}`;
+  }
+
+  /**
+   * Registrar un lote de ENTRADAS (Compras a proveedor o Ajustes positivos) en una sola transacción atómica
+   */
+  static async recordBatchEntry(dto: {
+    tenantId: string;
+    userId?: string;
+    username?: string;
+    supplierId?: string;
+    movementType?: "COMPRA" | "AJUSTE";
+    movementDate?: string;
+    referenceCode?: string;
+    notes?: string;
+    items: Array<{
+      productId: string;
+      package?: PackageInput;
+      directQuantity?: number;
+      directUnitCost?: number;
+      notes?: string;
+    }>;
+  }) {
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      throw new Error("Debes agregar al menos un producto en la hoja de entrada.");
+    }
+
+    const movType = dto.movementType === "AJUSTE" ? "AJUSTE" : "COMPRA";
+    const effectiveCreatedAt = this.resolveMovementDateTime(dto.movementDate);
+    const batchCode = this.buildBatchCode("ENT");
+    const finalReferenceId = dto.referenceCode?.trim()
+      ? `${batchCode} | ${dto.referenceCode.trim()}`
+      : batchCode;
+
+    return await prisma.$transaction(async (tx) => {
+      let supplier: any = null;
+      if (dto.supplierId) {
+        supplier = await tx.supplier.findFirst({
+          where: { id: dto.supplierId, tenantId: dto.tenantId },
+        });
+        if (!supplier && movType === "COMPRA") {
+          throw new Error("Proveedor seleccionado no válido");
+        }
+      } else if (movType === "COMPRA") {
+        throw new Error("Debes seleccionar un proveedor para registrar una compra.");
+      }
+
+      const createdMovements: any[] = [];
+
+      for (const item of dto.items) {
+        const product = await tx.product.findFirst({
+          where: { id: item.productId, tenantId: dto.tenantId },
+        });
+        if (!product) {
+          throw new Error(`Producto no encontrado (${item.productId})`);
+        }
+
+        const {
+          totalUnits: boughtUnits,
+          totalMoney: totalCost,
+          unitCost,
+          packageInfoStr,
+        } = calculatePurchaseValuation({
+          package: item.package,
+          directQuantity: item.directQuantity,
+          directUnitCost: item.directUnitCost,
+        });
+
+        if (boughtUnits <= 0) {
+          throw new Error(`La cantidad de entrada para "${product.name}" debe ser mayor a 0.`);
+        }
+
+        const prevStock = Number(product.currentStock);
+        const prevCost = Number(product.costPrice);
+
+        const { newStock, newWeightedCost } = calculateWeightedAverageCostDomain({
+          previousStock: prevStock,
+          previousCostPrice: prevCost,
+          boughtUnits,
+          totalPurchaseCost: totalCost,
+          purchaseUnitCost: unitCost > 0 ? unitCost : prevCost,
+        });
+
+        const updateData: any = {
+          currentStock: new Prisma.Decimal(newStock),
+          costPrice: new Prisma.Decimal(newWeightedCost),
+          lastPurchaseCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
+        };
+        if (product.salePriceFollowsCost && unitCost > 0) {
+          updateData.salePrice = new Prisma.Decimal(unitCost);
+        }
+
+        await tx.product.update({
+          where: { id: product.id },
+          data: updateData,
+        });
+
+        // Si entró con empaque, actualizar o guardar el empaque habitual del producto
+        if (item.package && item.package.packageName && Number(item.package.unitsCount) > 0) {
+          const existingPkg = await tx.productPackage.findFirst({
+            where: { productId: product.id, packageName: item.package.packageName.trim() },
+          });
+          if (existingPkg) {
+            await tx.productPackage.update({
+              where: { id: existingPkg.id },
+              data: {
+                unitsCount: new Prisma.Decimal(item.package.unitsCount),
+                packageCost: new Prisma.Decimal(item.package.packageCost || 0),
+              },
+            });
+          } else {
+            await tx.productPackage.create({
+              data: {
+                productId: product.id,
+                packageName: item.package.packageName.trim(),
+                unitsCount: new Prisma.Decimal(item.package.unitsCount),
+                packageCost: new Prisma.Decimal(item.package.packageCost || 0),
+                packageSalePrice: new Prisma.Decimal(item.package.packageCost || 0),
+              },
+            });
+          }
+        }
+
+        if (supplier) {
+          await tx.productSupplier.upsert({
+            where: {
+              productId_supplierId: { productId: product.id, supplierId: supplier.id },
+            },
+            update: {
+              lastUnitCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
+              ...(item.package?.packageName
+                ? { packageDescription: item.package.packageName.trim() }
+                : {}),
+            },
+            create: {
+              productId: product.id,
+              supplierId: supplier.id,
+              isPrimary: false,
+              lastUnitCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
+              packageDescription: item.package?.packageName?.trim() || null,
+            },
+          });
+        }
+
+        const movement = await tx.inventoryMovement.create({
+          data: {
+            tenantId: dto.tenantId,
+            productId: product.id,
+            movementType: movType,
+            quantityChanged: new Prisma.Decimal(boughtUnits),
+            stockAfter: new Prisma.Decimal(newStock),
+            unitCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
+            totalAmount: new Prisma.Decimal(totalCost),
+            packageInfo: packageInfoStr,
+            packageName: item.package?.packageName,
+            unitsPerPackage: item.package ? new Prisma.Decimal(item.package.unitsCount) : null,
+            packagesQty:
+              item.package && item.package.packagesQty
+                ? new Prisma.Decimal(item.package.packagesQty)
+                : null,
+            packageCost: item.package ? new Prisma.Decimal(item.package.packageCost) : null,
+            supplierId: supplier?.id || null,
+            supplierNameSnapshot: supplier?.name || null,
+            referenceId: finalReferenceId,
+            notes: item.notes?.trim() || dto.notes?.trim() || `Entrada en lote (${batchCode})`,
+            userId: dto.userId,
+            username: dto.username || "sistema",
+            createdAt: effectiveCreatedAt,
+          },
+        });
+
+        createdMovements.push(movement);
+      }
+
+      await AuditService.log(
+        {
+          tenantId: dto.tenantId,
+          userId: dto.userId,
+          username: dto.username || "sistema",
+          action: "RECORD_BATCH_ENTRY",
+          entity: "inventory_movement",
+          entityId: createdMovements[0]?.id,
+          details: `Registro de lote de entrada ${batchCode} con ${createdMovements.length} producto(s)${
+            supplier ? ` del proveedor "${supplier.name}"` : ""
+          }`,
+        },
+        tx
+      );
+
+      return {
+        batchCode,
+        referenceId: finalReferenceId,
+        count: createdMovements.length,
+        movements: createdMovements,
+      };
+    });
+  }
+
+  /**
+   * Registrar un lote de SALIDAS (Consumo por defecto, Merma, Ajuste de salida o Venta)
+   */
+  static async recordBatchExit(dto: {
+    tenantId: string;
+    userId?: string;
+    username?: string;
+    movementType?: "CONSUMO" | "MERMA" | "AJUSTE" | "VENTA";
+    movementDate?: string;
+    referenceCode?: string;
+    notes?: string;
+    items: Array<{
+      productId: string;
+      quantity: number;
+      unitPrice?: number;
+      notes?: string;
+    }>;
+  }) {
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      throw new Error("Debes agregar al menos un producto en la hoja de salida.");
+    }
+
+    const allowedTypes = ["CONSUMO", "MERMA", "AJUSTE", "VENTA"] as const;
+    const movType = allowedTypes.includes(dto.movementType as any)
+      ? (dto.movementType as "CONSUMO" | "MERMA" | "AJUSTE" | "VENTA")
+      : "CONSUMO";
+
+    const effectiveCreatedAt = this.resolveMovementDateTime(dto.movementDate);
+    const batchCode = this.buildBatchCode("SAL");
+    const finalReferenceId = dto.referenceCode?.trim()
+      ? `${batchCode} | ${dto.referenceCode.trim()}`
+      : batchCode;
+
+    return await prisma.$transaction(async (tx) => {
+      const createdMovements: any[] = [];
+
+      for (const item of dto.items) {
+        const product = await tx.product.findFirst({
+          where: { id: item.productId, tenantId: dto.tenantId },
+        });
+        if (!product) {
+          throw new Error(`Producto no encontrado (${item.productId})`);
+        }
+
+        const qty = Number(item.quantity);
+        if (!qty || qty <= 0) {
+          throw new Error(`La cantidad a retirar de "${product.name}" debe ser mayor a 0.`);
+        }
+
+        const prevStock = Number(product.currentStock);
+        const currentCpp = Number(product.costPrice);
+
+        const { newStock, unitCost, totalAmount } = calculateConsumptionValuationDomain({
+          currentStock: prevStock,
+          currentCostPrice: currentCpp,
+          quantity: qty,
+        });
+
+        const isSale = movType === "VENTA";
+        const effectiveUnitPrice = isSale
+          ? Number(item.unitPrice ?? product.salePrice ?? unitCost)
+          : unitCost;
+        const effectiveTotalAmount = isSale ? qty * effectiveUnitPrice : totalAmount;
+        const effectiveGrossProfit = isSale ? (effectiveUnitPrice - unitCost) * qty : 0;
+
+        await tx.product.update({
+          where: { id: product.id },
+          data: {
+            currentStock: new Prisma.Decimal(newStock),
+          },
+        });
+
+        const defaultNoteByType: Record<string, string> = {
+          CONSUMO: "Consumo interno en cocina",
+          MERMA: "Baja por merma / desperdicio",
+          AJUSTE: "Ajuste negativo de inventario",
+          VENTA: "Salida por venta directa",
+        };
+
+        const movement = await tx.inventoryMovement.create({
+          data: {
+            tenantId: dto.tenantId,
+            productId: product.id,
+            movementType: movType,
+            quantityChanged: new Prisma.Decimal(-qty),
+            stockAfter: new Prisma.Decimal(newStock),
+            unitCost: new Prisma.Decimal(unitCost),
+            unitPrice: new Prisma.Decimal(effectiveUnitPrice),
+            totalAmount: new Prisma.Decimal(effectiveTotalAmount),
+            grossProfit: new Prisma.Decimal(effectiveGrossProfit),
+            referenceId: finalReferenceId,
+            notes: item.notes?.trim() || dto.notes?.trim() || defaultNoteByType[movType],
+            userId: dto.userId,
+            username: dto.username || "sistema",
+            createdAt: effectiveCreatedAt,
+          },
+        });
+
+        createdMovements.push(movement);
+      }
+
+      await AuditService.log(
+        {
+          tenantId: dto.tenantId,
+          userId: dto.userId,
+          username: dto.username || "sistema",
+          action: "RECORD_BATCH_EXIT",
+          entity: "inventory_movement",
+          entityId: createdMovements[0]?.id,
+          details: `Registro de lote de salida (${movType}) ${batchCode} con ${createdMovements.length} producto(s)`,
+        },
+        tx
+      );
+
+      return {
+        batchCode,
+        referenceId: finalReferenceId,
+        count: createdMovements.length,
+        movements: createdMovements,
+      };
+    });
+  }
+
+  /**
+   * Anular un movimiento individual mediante Contra-Asiento Automático con Candado de Stock
+   */
+  static async voidMovement(
+    tenantId: string,
+    movementId: string,
+    dto: { reason: string; userId?: string; username?: string }
+  ) {
+    const cleanReason = dto.reason?.trim() || "Corrección de error de registro";
+
+    return await prisma.$transaction(async (tx) => {
+      const target = await tx.inventoryMovement.findFirst({
+        where: { id: movementId, tenantId },
+        include: { product: true },
+      });
+
+      if (!target || !target.product) {
+        throw new Error("Movimiento de Kardex no encontrado");
+      }
+
+      // Verificar si existen movimientos posteriores de este mismo producto que dependan de este saldo/CPP
+      const subsequentCount = await tx.inventoryMovement.count({
+        where: {
+          tenantId,
+          productId: target.productId,
+          id: { not: target.id },
+          createdAt: { gt: target.createdAt },
+        },
+      });
+
+      const { reversalQuantity, restoredStock, restoredCostPrice } =
+        validateMovementReversalDomain({
+          movementType: target.movementType,
+          quantityChanged: Number(target.quantityChanged),
+          stockAfter: Number(target.stockAfter),
+          unitCost: Number(target.unitCost),
+          totalAmount: Number(target.totalAmount || 0),
+          notes: target.notes,
+          referenceId: target.referenceId,
+          hasSubsequentMovements: subsequentCount > 0,
+          currentProductStock: Number(target.product.currentStock),
+          currentProductCostPrice: Number(target.product.costPrice),
+        });
+
+      // 1. Marcar el movimiento original como [ANULADO] sin borrarlo del libro mayor
+      const updatedOriginalNotes = `[ANULADO] ${target.notes || ""} (Motivo: ${cleanReason})`.substring(
+        0,
+        250
+      );
+      await tx.inventoryMovement.update({
+        where: { id: target.id },
+        data: {
+          notes: updatedOriginalNotes,
+        },
+      });
+
+      // 2. Restaurar el stock y el Costo Promedio Ponderado del producto
+      await tx.product.update({
+        where: { id: target.productId },
+        data: {
+          currentStock: new Prisma.Decimal(restoredStock),
+          costPrice: new Prisma.Decimal(restoredCostPrice),
+        },
+      });
+
+      // 3. Crear el Contra-Asiento inmutable en el Kardex
+      const counterMovement = await tx.inventoryMovement.create({
+        data: {
+          tenantId,
+          productId: target.productId,
+          movementType: "AJUSTE",
+          quantityChanged: new Prisma.Decimal(reversalQuantity),
+          stockAfter: new Prisma.Decimal(restoredStock),
+          unitCost: new Prisma.Decimal(Number(target.unitCost)),
+          totalAmount: new Prisma.Decimal(Number(target.totalAmount || 0)),
+          grossProfit: new Prisma.Decimal(0),
+          supplierId: target.supplierId,
+          supplierNameSnapshot: target.supplierNameSnapshot,
+          packageInfo: target.packageInfo ? `Anulación: ${target.packageInfo}` : null,
+          referenceId: `ANULACION:${target.id}`,
+          notes: `Contra-asiento por anulación de ${target.movementType}: ${cleanReason}`.substring(
+            0,
+            250
+          ),
+          userId: dto.userId,
+          username: dto.username || "sistema",
+        },
+      });
+
+      await AuditService.log(
+        {
+          tenantId,
+          userId: dto.userId,
+          username: dto.username || "sistema",
+          action: "VOID_MOVEMENT",
+          entity: "inventory_movement",
+          entityId: target.id,
+          details: `Anulación por contra-asiento del movimiento ${target.id} del producto "${target.product.name}". Motivo: ${cleanReason}`,
+          oldValues: {
+            stock: Number(target.product.currentStock),
+            costPrice: Number(target.product.costPrice),
+          },
+          newValues: { stock: restoredStock, costPrice: restoredCostPrice },
+        },
+        tx
+      );
+
+      return {
+        voidedMovementId: target.id,
+        counterMovement,
+        restoredStock,
+        restoredCostPrice,
+      };
     });
   }
 }

@@ -53,13 +53,16 @@ export function calculateWeightedAverageCostDomain(params: {
   const safePrevStock = Math.max(0, previousStock);
   const newStock = safePrevStock + boughtUnits;
   const newWeightedCost =
-    newStock > 0 ? (safePrevStock * previousCostPrice + totalPurchaseCost) / newStock : purchaseUnitCost;
+    newStock > 0
+      ? (safePrevStock * previousCostPrice + totalPurchaseCost) / newStock
+      : purchaseUnitCost;
 
   return { newStock, newWeightedCost };
 }
 
 /**
- * Regla de Dominio: Calcula el consumo interno en cocina al costo promedio ponderado actual con utilidad $0.00.
+ * Regla de Dominio: Calcula el consumo interno en cocina (o merma / ajuste de salida)
+ * al costo promedio ponderado actual con utilidad $0.00.
  */
 export function calculateConsumptionValuationDomain(params: {
   currentStock: number;
@@ -81,3 +84,77 @@ export function calculateConsumptionValuationDomain(params: {
   };
 }
 
+/**
+ * Regla de Dominio: Candado de Seguridad para Anulación de Movimientos por Contra-Asiento.
+ * Impide anular un movimiento si ya hubo consumos/movimientos posteriores de ese producto
+ * o si al revertir una entrada el stock quedaría en negativo.
+ */
+export function validateMovementReversalDomain(params: {
+  movementType: string;
+  quantityChanged: number;
+  stockAfter: number;
+  unitCost: number;
+  totalAmount: number;
+  notes?: string | null;
+  referenceId?: string | null;
+  hasSubsequentMovements: boolean;
+  currentProductStock: number;
+  currentProductCostPrice: number;
+}): {
+  reversalQuantity: number;
+  restoredStock: number;
+  restoredCostPrice: number;
+} {
+  const {
+    movementType,
+    quantityChanged,
+    stockAfter,
+    totalAmount,
+    notes,
+    referenceId,
+    hasSubsequentMovements,
+    currentProductStock,
+    currentProductCostPrice,
+  } = params;
+
+  if (notes?.includes("[ANULADO]")) {
+    throw new Error("Este movimiento ya fue anulado anteriormente.");
+  }
+
+  if (referenceId?.startsWith("ANULACION:")) {
+    throw new Error("No se puede anular un contra-asiento de anulación.");
+  }
+
+  if (hasSubsequentMovements) {
+    throw new Error(
+      "No se puede anular este movimiento porque el producto ya registró movimientos o consumos posteriores. Para corregir el inventario sin descuadrar costos históricos, realiza un Ajuste de Inventario por la diferencia."
+    );
+  }
+
+  const reversalQuantity = -quantityChanged;
+  const restoredStock = Number((currentProductStock + reversalQuantity).toFixed(3));
+
+  if (restoredStock < 0) {
+    throw new Error(
+      `No se puede anular esta entrada porque parte del stock ya fue consumido (Stock actual: ${currentProductStock}). Realiza un Ajuste de Inventario.`
+    );
+  }
+
+  // Si se anula una COMPRA que era el último movimiento del producto, restauramos también el CPP previo
+  let restoredCostPrice = currentProductCostPrice;
+  if (movementType === "COMPRA" && quantityChanged > 0) {
+    const prevStock = stockAfter - quantityChanged;
+    if (prevStock > 0) {
+      const prevTotalValue = stockAfter * currentProductCostPrice - totalAmount;
+      restoredCostPrice = Math.max(0, Number((prevTotalValue / prevStock).toFixed(4)));
+    } else {
+      restoredCostPrice = currentProductCostPrice;
+    }
+  }
+
+  return {
+    reversalQuantity,
+    restoredStock,
+    restoredCostPrice,
+  };
+}

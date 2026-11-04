@@ -133,4 +133,56 @@ export class ProductController {
       res.status(400).json({ success: false, error: { message: err.message } });
     }
   }
+
+  static async listCategories(req: AuthenticatedRequest, res: Response) {
+    try {
+      const categories = await InventoryService.listCategories(req.tenantId!);
+      res.json({ success: true, data: categories });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: { message: err.message } });
+    }
+  }
+
+  static async createCategory(req: AuthenticatedRequest, res: Response) {
+    try {
+      const created = await InventoryService.createCategory(req.tenantId!, {
+        name: req.body?.name,
+        businessCode: req.body?.businessCode,
+        userId: req.user!.userId,
+        username: req.user!.username,
+      });
+      res.status(201).json({ success: true, data: created });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
+
+  static async updateCategory(req: AuthenticatedRequest, res: Response) {
+    try {
+      const updated = await InventoryService.updateCategory(
+        req.tenantId!,
+        String(req.params.categoryId),
+        {
+          name: req.body?.name,
+          userId: req.user!.userId,
+          username: req.user!.username,
+        }
+      );
+      res.json({ success: true, data: updated });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
+
+  static async deleteCategory(req: AuthenticatedRequest, res: Response) {
+    try {
+      const result = await InventoryService.deleteCategory(
+        req.tenantId!,
+        String(req.params.categoryId)
+      );
+      res.json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
 }

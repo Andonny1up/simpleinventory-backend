@@ -63,4 +63,45 @@ export class MovementController {
       res.status(400).json({ success: false, error: { message: err.message } });
     }
   }
+
+  static async recordBatchEntry(req: AuthenticatedRequest, res: Response) {
+    try {
+      const result = await InventoryService.recordBatchEntry({
+        ...req.body,
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        username: req.user!.username,
+      });
+      res.status(201).json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
+
+  static async recordBatchExit(req: AuthenticatedRequest, res: Response) {
+    try {
+      const result = await InventoryService.recordBatchExit({
+        ...req.body,
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        username: req.user!.username,
+      });
+      res.status(201).json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
+
+  static async voidMovement(req: AuthenticatedRequest, res: Response) {
+    try {
+      const result = await InventoryService.voidMovement(req.tenantId!, String(req.params.id), {
+        reason: req.body?.reason,
+        userId: req.user!.userId,
+        username: req.user!.username,
+      });
+      res.json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
 }
