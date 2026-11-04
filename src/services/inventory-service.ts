@@ -358,7 +358,10 @@ export class InventoryService {
           packageInfo: packageInfoStr,
           packageName: dto.package?.packageName,
           unitsPerPackage: dto.package ? new Prisma.Decimal(dto.package.unitsCount) : null,
-          packagesQty: dto.package ? new Prisma.Decimal(dto.package.packagesQty) : null,
+          packagesQty:
+            dto.package && dto.package.packagesQty != null
+              ? new Prisma.Decimal(dto.package.packagesQty)
+              : null,
           packageCost: dto.package ? new Prisma.Decimal(dto.package.packageCost) : null,
           supplierId: supplier.id,
           supplierNameSnapshot: supplier.name,
@@ -605,7 +608,7 @@ export class InventoryService {
         const baseTime = Date.now();
         for (let idx = 0; idx < dto.packages.length; idx++) {
           const pkg = dto.packages[idx];
-          if (pkg.packageName && Number(pkg.unitsCount) > 0) {
+          if (pkg && pkg.packageName && Number(pkg.unitsCount) > 0) {
             await tx.productPackage.create({
               data: {
                 productId: id,
@@ -951,7 +954,9 @@ export class InventoryService {
   private static resolveMovementDateTime(movementDate?: string): Date {
     const now = new Date();
     if (!movementDate) return now;
-    const raw = String(movementDate).split("T")[0];
+    const parts = String(movementDate).split("T");
+    const raw = parts[0];
+    if (!raw) return now;
     const [y, m, d] = raw.split("-").map(Number);
     if (!y || !m || !d) return now;
     // Conserva la hora, minutos y segundos exactos del registro actual

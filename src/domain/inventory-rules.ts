@@ -2,7 +2,7 @@ export interface PackageCalculationInput {
   packageName: string;
   unitsCount: number;
   packageCost: number;
-  packagesQty: number;
+  packagesQty?: number;
 }
 
 export interface PurchaseValuationResult {
@@ -23,11 +23,12 @@ export function calculatePurchaseValuation(params: {
 }): PurchaseValuationResult {
   const { package: pkg, directQuantity, directUnitCost } = params;
 
-  if (pkg && pkg.unitsCount > 0 && pkg.packagesQty > 0) {
-    const totalUnits = pkg.unitsCount * pkg.packagesQty;
-    const totalMoney = pkg.packageCost * pkg.packagesQty;
-    const unitCost = totalMoney / totalUnits;
-    const packageInfoStr = `${pkg.packagesQty} ${pkg.packageName} (x${pkg.unitsCount})`;
+  if (pkg && pkg.unitsCount > 0 && (pkg.packagesQty ?? 0) > 0) {
+    const packagesQty = pkg.packagesQty as number;
+    const totalUnits = pkg.unitsCount * packagesQty;
+    const totalMoney = pkg.packageCost * packagesQty;
+    const unitCost = totalUnits > 0 ? totalMoney / totalUnits : 0;
+    const packageInfoStr = `${packagesQty} ${pkg.packageName} (x${pkg.unitsCount})`;
     return { totalUnits, totalMoney, unitCost, packageInfoStr };
   }
 

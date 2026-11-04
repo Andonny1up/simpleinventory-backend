@@ -24,19 +24,19 @@ export function createMovementRouter(): Router {
   // Registro en Lote tipo Excel (Entradas y Salidas)
   router.post(
     "/batch-entry",
-    requirePermission(["create_inventory", "adjust_stock_inventory"]),
+    requirePermission("create_inventory", "adjust_stock_inventory"),
     MovementController.recordBatchEntry
   );
   router.post(
     "/batch-exit",
-    requirePermission(["adjust_stock_inventory", "create_inventory"]),
+    requirePermission("adjust_stock_inventory", "create_inventory"),
     MovementController.recordBatchExit
   );
 
   // Anulación de movimiento por Contra-Asiento con Candado de Stock
   router.post(
     "/:id/void",
-    requirePermission(["adjust_stock_inventory", "edit_inventory", "delete_inventory"]),
+    requirePermission("adjust_stock_inventory", "edit_inventory", "delete_inventory"),
     MovementController.voidMovement
   );
 

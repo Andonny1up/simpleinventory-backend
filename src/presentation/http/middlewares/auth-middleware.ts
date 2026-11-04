@@ -95,7 +95,8 @@ export function requirePlatformAuth(req: AuthenticatedRequest, res: Response, ne
  * 2. El usuario sea dueño (`isTenantOwner`), tenga el rol `Administrador`, o posea el permiso
  *    en su rol actual o en sus permisos directos (`UserDirectPermission`).
  */
-export function requirePermission(...permissionTags: string[]) {
+export function requirePermission(...permissionTags: (string | string[])[]) {
+  const flattenedTags = permissionTags.flat();
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ success: false, error: { message: "No autenticado" } });
@@ -146,7 +147,7 @@ export function requirePermission(...permissionTags: string[]) {
         return next();
       }
 
-      const hasAny = permissionTags.some((tag) => livePermissions.includes(tag));
+      const hasAny = flattenedTags.some((tag) => livePermissions.includes(tag));
       if (hasAny) {
         return next();
       }
@@ -155,7 +156,7 @@ export function requirePermission(...permissionTags: string[]) {
         success: false,
         error: {
           code: "FORBIDDEN",
-          message: `Acceso denegado. Requiere permiso: ${permissionTags.join(" o ")}`,
+          message: `Acceso denegado. Requiere permiso: ${flattenedTags.join(" o ")}`,
         },
       });
     } catch (err: any) {
