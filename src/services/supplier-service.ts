@@ -1,5 +1,6 @@
 import { prisma } from "../infrastructure/database/prisma-client";
 import { RestockType, SupplierStatus } from "@prisma/client";
+import { AuditService } from "./audit-service";
 
 export interface CreateSupplierDTO {
   name: string;
@@ -105,9 +106,13 @@ export class SupplierService {
   /**
    * Crear proveedor
    */
-  static async createSupplier(tenantId: string, dto: CreateSupplierDTO) {
+  static async createSupplier(
+    tenantId: string,
+    dto: CreateSupplierDTO,
+    actor?: { userId?: string; username?: string }
+  ) {
     const rType = dto.restockType || "monthly_day";
-    return await prisma.supplier.create({
+    const supplier = await prisma.supplier.create({
       data: {
         tenantId,
         name: dto.name.trim(),
@@ -131,12 +136,37 @@ export class SupplierService {
         },
       },
     });
+
+    await AuditService.log({
+      tenantId,
+      userId: actor?.userId,
+      username: actor?.username || "sistema",
+      action: "CREATE_SUPPLIER",
+      entity: "supplier",
+      entityId: supplier.id,
+      details: `Creación del proveedor "${supplier.name}"`,
+      newValues: {
+        name: supplier.name,
+        contactName: supplier.contactName,
+        phone: supplier.phone,
+        email: supplier.email,
+        restockType: supplier.restockType,
+        status: supplier.status,
+      },
+    });
+
+    return supplier;
   }
 
   /**
    * Actualizar proveedor
    */
-  static async updateSupplier(tenantId: string, id: string, dto: UpdateSupplierDTO) {
+  static async updateSupplier(
+    tenantId: string,
+    id: string,
+    dto: UpdateSupplierDTO,
+    actor?: { userId?: string; username?: string }
+  ) {
     const existing = await prisma.supplier.findFirst({
       where: { id, tenantId },
     });
@@ -144,7 +174,7 @@ export class SupplierService {
       throw new Error("Proveedor no encontrado");
     }
 
-    return await prisma.supplier.update({
+    const updated = await prisma.supplier.update({
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
@@ -164,12 +194,50 @@ export class SupplierService {
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
     });
+
+    await AuditService.log({
+      tenantId,
+      userId: actor?.userId,
+      username: actor?.username || "sistema",
+      action: "UPDATE_SUPPLIER",
+      entity: "supplier",
+      entityId: id,
+      details: `Actualización de datos del proveedor "${updated.name}"`,
+      oldValues: {
+        name: existing.name,
+        contactName: existing.contactName,
+        phone: existing.phone,
+        email: existing.email,
+        address: existing.address,
+        restockType: existing.restockType,
+        restockDay: existing.restockDay,
+        status: existing.status,
+        isActive: existing.isActive,
+      },
+      newValues: {
+        name: updated.name,
+        contactName: updated.contactName,
+        phone: updated.phone,
+        email: updated.email,
+        address: updated.address,
+        restockType: updated.restockType,
+        restockDay: updated.restockDay,
+        status: updated.status,
+        isActive: updated.isActive,
+      },
+    });
+
+    return updated;
   }
 
   /**
    * Soft-delete de proveedor (is_active = false)
    */
-  static async deleteSupplier(tenantId: string, id: string) {
+  static async deleteSupplier(
+    tenantId: string,
+    id: string,
+    actor?: { userId?: string; username?: string }
+  ) {
     const existing = await prisma.supplier.findFirst({
       where: { id, tenantId },
     });
@@ -177,9 +245,23 @@ export class SupplierService {
       throw new Error("Proveedor no encontrado");
     }
 
-    return await prisma.supplier.update({
+    const updated = await prisma.supplier.update({
       where: { id },
       data: { isActive: false },
     });
+
+    await AuditService.log({
+      tenantId,
+      userId: actor?.userId,
+      username: actor?.username || "sistema",
+      action: "DELETE_SUPPLIER",
+      entity: "supplier",
+      entityId: id,
+      details: `Baja / Desactivación del proveedor "${existing.name}"`,
+      oldValues: { isActive: true },
+      newValues: { isActive: false },
+    });
+
+    return updated;
   }
 }

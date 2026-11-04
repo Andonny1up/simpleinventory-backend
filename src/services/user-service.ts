@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { UserRepository } from "../infrastructure/repositories/user.repository";
 import { RoleRepository } from "../infrastructure/repositories/role.repository";
 import { assertSafeUserUpdate } from "../domain/security-rules";
+import { AuditService } from "./audit-service";
 
 export interface CreateTenantUserDTO {
   tenantId: string;
@@ -44,7 +45,10 @@ export class UserService {
     }));
   }
 
-  static async createTenantUser(dto: CreateTenantUserDTO) {
+  static async createTenantUser(
+    dto: CreateTenantUserDTO,
+    actor?: { userId?: string; username?: string }
+  ) {
     const cleanEmail = dto.email.toLowerCase().trim();
     const baseUsername = (dto.username || cleanEmail.split("@")[0] || "usuario")
       .toLowerCase()
@@ -85,6 +89,23 @@ export class UserService {
       mustChangePassword: true,
     });
 
+    await AuditService.log({
+      tenantId: dto.tenantId,
+      userId: actor?.userId,
+      username: actor?.username || "sistema",
+      action: "CREATE_USER",
+      entity: "user",
+      entityId: created.id,
+      details: `Creación del usuario "${created.name}" (@${created.username})`,
+      newValues: {
+        name: created.name,
+        username: created.username,
+        email: created.email,
+        roleId: created.roleId,
+        isActive: created.isActive,
+      },
+    });
+
     return {
       ...created,
       roleName: created.role?.name || "Sin Rol",
@@ -97,7 +118,8 @@ export class UserService {
     tenantId: string,
     userId: string,
     dto: UpdateTenantUserDTO,
-    currentUserId?: string
+    currentUserId?: string,
+    actor?: { userId?: string; username?: string }
   ) {
     const user = await UserRepository.findByIdAndTenant(userId, tenantId);
     if (!user) {
@@ -158,6 +180,30 @@ export class UserService {
 
     const updated = await UserRepository.update(userId, updateData);
 
+    await AuditService.log({
+      tenantId,
+      userId: actor?.userId || currentUserId,
+      username: actor?.username || "sistema",
+      action: "UPDATE_USER",
+      entity: "user",
+      entityId: userId,
+      details: `Actualización de usuario "${updated.name}" (@${updated.username})`,
+      oldValues: {
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        roleId: user.roleId,
+        isActive: user.isActive,
+      },
+      newValues: {
+        name: updated.name,
+        username: updated.username,
+        email: updated.email,
+        roleId: updated.roleId,
+        isActive: updated.isActive,
+      },
+    });
+
     return {
       id: updated.id,
       tenantId: updated.tenantId,
@@ -176,11 +222,22 @@ export class UserService {
     };
   }
 
-  static async updateUserStatus(tenantId: string, userId: string, isActive: boolean) {
-    return this.updateTenantUser(tenantId, userId, { isActive });
+  static async updateUserStatus(
+    tenantId: string,
+    userId: string,
+    isActive: boolean,
+    currentUserId?: string,
+    actor?: { userId?: string; username?: string }
+  ) {
+    return this.updateTenantUser(tenantId, userId, { isActive }, currentUserId, actor);
   }
 
-  static async deleteTenantUser(tenantId: string, userId: string, currentUserId: string) {
+  static async deleteTenantUser(
+    tenantId: string,
+    userId: string,
+    currentUserId: string,
+    actor?: { userId?: string; username?: string }
+  ) {
     if (userId === currentUserId) {
       throw new Error("No puedes eliminar tu propio usuario en sesión");
     }
@@ -194,6 +251,24 @@ export class UserService {
     }
 
     await UserRepository.delete(userId);
+
+    await AuditService.log({
+      tenantId,
+      userId: actor?.userId || currentUserId,
+      username: actor?.username || "sistema",
+      action: "DELETE_USER",
+      entity: "user",
+      entityId: userId,
+      details: `Eliminación del usuario "${user.name}" (@${user.username})`,
+      oldValues: {
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        roleId: user.roleId,
+      },
+      newValues: null,
+    });
+
     return { id: userId };
   }
 

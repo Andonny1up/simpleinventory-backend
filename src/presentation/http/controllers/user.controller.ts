@@ -22,15 +22,18 @@ export class UserController {
         });
       }
 
-      const created = await UserService.createTenantUser({
-        tenantId: req.tenantId!,
-        name,
-        email,
-        username,
-        password,
-        roleId,
-        isActive,
-      });
+      const created = await UserService.createTenantUser(
+        {
+          tenantId: req.tenantId!,
+          name,
+          email,
+          username,
+          password,
+          roleId,
+          isActive,
+        },
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
+      );
 
       res.status(201).json({ success: true, data: created });
     } catch (err: any) {
@@ -44,7 +47,8 @@ export class UserController {
         req.tenantId!,
         String(req.params.id),
         req.body,
-        req.user?.userId
+        req.user?.userId,
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
       );
       res.json({ success: true, data: updated });
     } catch (err: any) {
@@ -65,7 +69,9 @@ export class UserController {
       const updated = await UserService.updateUserStatus(
         req.tenantId!,
         String(req.params.id),
-        isActive
+        isActive,
+        req.user?.userId,
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
       );
       res.json({ success: true, data: updated });
     } catch (err: any) {
@@ -78,7 +84,8 @@ export class UserController {
       await UserService.deleteTenantUser(
         req.tenantId!,
         String(req.params.id),
-        req.user!.userId
+        req.user!.userId,
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
       );
       res.json({ success: true, data: { message: "Usuario eliminado correctamente" } });
     } catch (err: any) {

@@ -32,18 +32,22 @@ export class SupplierController {
       if (!name) {
         return res.status(400).json({ success: false, error: { message: "El nombre es obligatorio" } });
       }
-      const supplier = await SupplierService.createSupplier(req.tenantId!, {
-        name,
-        contactName,
-        phone,
-        email,
-        address,
-        restockType,
-        restockDay,
-        restockDate,
-        notes,
-        status,
-      });
+      const supplier = await SupplierService.createSupplier(
+        req.tenantId!,
+        {
+          name,
+          contactName,
+          phone,
+          email,
+          address,
+          restockType,
+          restockDay,
+          restockDate,
+          notes,
+          status,
+        },
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
+      );
       res.status(201).json({ success: true, data: supplier });
     } catch (err: any) {
       res.status(400).json({ success: false, error: { message: err.message } });
@@ -52,7 +56,12 @@ export class SupplierController {
 
   static async updateSupplier(req: AuthenticatedRequest, res: Response) {
     try {
-      const updated = await SupplierService.updateSupplier(req.tenantId!, String(req.params.id), req.body);
+      const updated = await SupplierService.updateSupplier(
+        req.tenantId!,
+        String(req.params.id),
+        req.body,
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
+      );
       res.json({ success: true, data: updated });
     } catch (err: any) {
       res.status(400).json({ success: false, error: { message: err.message } });
@@ -61,7 +70,11 @@ export class SupplierController {
 
   static async deleteSupplier(req: AuthenticatedRequest, res: Response) {
     try {
-      await SupplierService.deleteSupplier(req.tenantId!, String(req.params.id));
+      await SupplierService.deleteSupplier(
+        req.tenantId!,
+        String(req.params.id),
+        req.user ? { userId: req.user.userId, username: req.user.username } : undefined
+      );
       res.json({ success: true, data: { message: "Proveedor dado de baja correctamente" } });
     } catch (err: any) {
       res.status(400).json({ success: false, error: { message: err.message } });
