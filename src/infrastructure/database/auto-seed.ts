@@ -14,7 +14,11 @@ export async function autoSeedSystem(): Promise<void> {
     }
 
     // 2. Garantizar SuperAdmin de Plataforma (con las credenciales del .env)
-    const superAdminEmail = (process.env.PLATFORM_ADMIN_EMAIL || "superadmin@simpleinventory.com").toLowerCase().trim();
+    const superAdminEmail = (
+      process.env.PLATFORM_ADMIN_EMAIL || "superadmin@simpleinventory.com"
+    )
+      .toLowerCase()
+      .trim();
     const superAdminPassword = process.env.PLATFORM_ADMIN_PASSWORD || "SuperAdmin123*!";
 
     const existingAdmin = await prisma.platformAdmin.findUnique({
@@ -37,10 +41,14 @@ export async function autoSeedSystem(): Promise<void> {
         where: { email: superAdminEmail },
         data: { passwordHash, isActive: true },
       });
-      console.log(`🌱 [AutoSeed] SuperAdmin de Plataforma actualizado con credenciales del .env: ${superAdminEmail}`);
+      console.log(
+        `🌱 [AutoSeed] SuperAdmin de Plataforma actualizado con credenciales del .env: ${superAdminEmail}`
+      );
     }
 
-    console.log(`🌱 [AutoSeed] Catálogo de permisos (${DEFAULT_PERMISSIONS.length}) y SuperAdmin sincronizados.`);
+    console.log(
+      `🌱 [AutoSeed] Catálogo de permisos (${DEFAULT_PERMISSIONS.length}) y SuperAdmin sincronizados.`
+    );
   } catch (err: any) {
     console.error("⚠️ [AutoSeed] Advertencia durante la sincronización inicial:", err?.message || err);
   }

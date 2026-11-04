@@ -21,19 +21,35 @@ export class RoleController {
     }
   }
 
+  static async getRole(req: AuthenticatedRequest, res: Response) {
+    try {
+      const role = await RoleService.getRoleWithPermissions(
+        req.tenantId!,
+        String(req.params.id)
+      );
+      if (!role) {
+        return res.status(404).json({ success: false, error: { message: "Rol no encontrado" } });
+      }
+      res.json({ success: true, data: role });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: { message: err.message } });
+    }
+  }
+
   static async createRole(req: AuthenticatedRequest, res: Response) {
     try {
-      const { name, description, permissionTags } = req.body;
-      if (!name || !Array.isArray(permissionTags)) {
+      const { name, description, permissionTags, permissionIds } = req.body;
+      if (!name) {
         return res.status(400).json({
           success: false,
-          error: { message: "name y permissionTags (array) son obligatorios" },
+          error: { message: "El nombre del rol es obligatorio" },
         });
       }
       const role = await RoleService.createRole(req.tenantId!, {
         name,
         description,
         permissionTags,
+        permissionIds,
       });
       res.status(201).json({ success: true, data: role });
     } catch (err: any) {

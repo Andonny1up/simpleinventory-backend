@@ -3,13 +3,15 @@ import { prisma } from "../infrastructure/database/prisma-client";
 export interface CreateRoleDTO {
   name: string;
   description?: string;
-  permissionTags: string[];
+  permissionTags?: string[];
+  permissionIds?: string[];
 }
 
 export interface UpdateRoleDTO {
   name?: string;
   description?: string;
   permissionTags?: string[];
+  permissionIds?: string[];
 }
 
 export class RoleService {
@@ -28,7 +30,7 @@ export class RoleService {
   static async listRoles(tenantId: string) {
     const roles = await prisma.role.findMany({
       where: { tenantId },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ isSystemRole: "desc" }, { createdAt: "asc" }],
       include: {
         permissions: {
           include: {
@@ -47,21 +49,50 @@ export class RoleService {
       description: r.description,
       isSystemRole: r.isSystemRole,
       usersCount: r._count.users,
+      permissionCount: r.permissions.length,
       permissions: r.permissions.map((rp) => rp.permission.tag),
+      permissionIds: r.permissions.map((rp) => rp.permissionId),
       createdAt: r.createdAt,
     }));
+  }
+
+  /**
+   * Obtener un rol con sus permisos
+   */
+  static async getRoleWithPermissions(tenantId: string, roleId: string) {
+    const role = await prisma.role.findFirst({
+      where: { id: roleId, tenantId },
+      include: {
+        permissions: {
+          include: { permission: true },
+        },
+      },
+    });
+    if (!role) return null;
+    return {
+      id: role.id,
+      name: role.name,
+      description: role.description,
+      isSystemRole: role.isSystemRole,
+      permissionCount: role.permissions.length,
+      permissionIds: role.permissions.map((rp) => rp.permissionId),
+      permissions: role.permissions.map((rp) => rp.permission.tag),
+    };
   }
 
   /**
    * Crear rol personalizado para el tenant
    */
   static async createRole(tenantId: string, dto: CreateRoleDTO) {
+    const keys = dto.permissionIds || dto.permissionTags || [];
     const permissions = await prisma.permission.findMany({
-      where: { tag: { in: dto.permissionTags } },
+      where: {
+        OR: [{ id: { in: keys } }, { tag: { in: keys } }],
+      },
       select: { id: true },
     });
 
-    return await prisma.role.create({
+    const created = await prisma.role.create({
       data: {
         tenantId,
         name: dto.name.trim(),
@@ -77,6 +108,16 @@ export class RoleService {
         },
       },
     });
+
+    return {
+      id: created.id,
+      name: created.name,
+      description: created.description,
+      isSystemRole: created.isSystemRole,
+      permissionCount: created.permissions.length,
+      permissions: created.permissions.map((rp) => rp.permission.tag),
+      permissionIds: created.permissions.map((rp) => rp.permissionId),
+    };
   }
 
   /**
@@ -91,23 +132,26 @@ export class RoleService {
     }
 
     return await prisma.$transaction(async (tx) => {
-      // 1. Si se envían permisos, reemplazar relaciones
-      if (dto.permissionTags !== undefined) {
+      const keys = dto.permissionIds !== undefined ? dto.permissionIds : dto.permissionTags;
+      if (keys !== undefined) {
         await tx.rolePermission.deleteMany({
           where: { roleId },
         });
 
         const perms = await tx.permission.findMany({
-          where: { tag: { in: dto.permissionTags } },
+          where: {
+            OR: [{ id: { in: keys } }, { tag: { in: keys } }],
+          },
           select: { id: true },
         });
 
-        await tx.rolePermission.createMany({
-          data: perms.map((p) => ({ roleId, permissionId: p.id })),
-        });
+        if (perms.length > 0) {
+          await tx.rolePermission.createMany({
+            data: perms.map((p) => ({ roleId, permissionId: p.id })),
+          });
+        }
       }
 
-      // 2. Actualizar datos básicos (si no es rol de sistema maestro)
       const updateData: any = {};
       if (dto.name !== undefined && !role.isSystemRole) {
         updateData.name = dto.name.trim();
@@ -116,7 +160,7 @@ export class RoleService {
         updateData.description = dto.description.trim() || null;
       }
 
-      return await tx.role.update({
+      const updated = await tx.role.update({
         where: { id: roleId },
         data: updateData,
         include: {
@@ -125,6 +169,16 @@ export class RoleService {
           },
         },
       });
+
+      return {
+        id: updated.id,
+        name: updated.name,
+        description: updated.description,
+        isSystemRole: updated.isSystemRole,
+        permissionCount: updated.permissions.length,
+        permissions: updated.permissions.map((rp) => rp.permission.tag),
+        permissionIds: updated.permissions.map((rp) => rp.permissionId),
+      };
     });
   }
 
@@ -142,7 +196,7 @@ export class RoleService {
       throw new Error("Rol no encontrado");
     }
 
-    if (role.isSystemRole) {
+    if (role.isSystemRole || role.name.toLowerCase() === "administrador") {
       throw new Error("No puedes eliminar un rol predeterminado del sistema");
     }
 

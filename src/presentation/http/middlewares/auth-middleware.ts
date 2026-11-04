@@ -82,7 +82,7 @@ export function requirePlatformAuth(req: AuthenticatedRequest, res: Response, ne
   }
 }
 
-export function requirePermission(permissionTag: string) {
+export function requirePermission(...permissionTags: string[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ success: false, error: { message: "No autenticado" } });
@@ -90,12 +90,16 @@ export function requirePermission(permissionTag: string) {
     if (req.user.isTenantOwner) {
       return next(); // Dueño del tenant tiene acceso completo
     }
-    if (req.user.permissions.includes(permissionTag)) {
+    const hasAny = permissionTags.some((tag) => req.user!.permissions.includes(tag));
+    if (hasAny) {
       return next();
     }
     return res.status(403).json({
       success: false,
-      error: { code: "FORBIDDEN", message: `Requiere permiso: ${permissionTag}` },
+      error: {
+        code: "FORBIDDEN",
+        message: `Requiere permiso: ${permissionTags.join(" o ")}`,
+      },
     });
   };
 }

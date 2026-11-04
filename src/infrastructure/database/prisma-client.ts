@@ -58,7 +58,10 @@ function createAdapter() {
     user: config.user,
     password: config.password,
     database: config.database,
-    connectionLimit: 5,
+    connectionLimit: 10,
+    allowPublicKeyRetrieval: true,
+    connectTimeout: 10000,
+    acquireTimeout: 15000,
   });
 }
 

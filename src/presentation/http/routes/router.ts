@@ -8,6 +8,7 @@ import { createMovementRouter } from "./movement.routes";
 import { createScoutRouter } from "./scout.routes";
 import { createAuditRouter } from "./audit.routes";
 import { createRoleRouter } from "./role.routes";
+import { createUserRouter } from "./user.routes";
 import { ScoutController } from "../controllers/scout.controller";
 import { requireTenantAuth, requirePermission } from "../middlewares/auth-middleware";
 
@@ -44,6 +45,9 @@ export function createRouter(): Router {
 
   // Roles y Permisos del Tenant
   router.use("/roles", createRoleRouter());
+
+  // Usuarios del Tenant
+  router.use("/users", createUserRouter());
 
   // Proveedores ("Proveedor Primero")
   router.use("/suppliers", createSupplierRouter());

@@ -16,6 +16,7 @@
     "db:deploy": "prisma migrate deploy",
     "db:generate": "prisma generate",
     "seed": "tsx scripts/seed.ts",
+    "test": "tsx --test tests/*.test.ts",
     "test:flow": "tsx scripts/verify-flow.ts"
   },
   "engines": {

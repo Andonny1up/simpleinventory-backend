@@ -17,7 +17,7 @@ async function main() {
   console.log(`✅ ${DEFAULT_PERMISSIONS.length} permisos garantizados.`);
 
   // 2. Sembrar SuperAdmin de Plataforma
-  const superAdminEmail = process.env.PLATFORM_ADMIN_EMAIL || "superadmin@simpleinventory.com";
+  const superAdminEmail = process.env.PLATFORM_ADMIN_EMAIL || "superadmin@inventory.codigosimple.dev";
   const superAdminPassword = process.env.PLATFORM_ADMIN_PASSWORD || "SuperAdmin123*!";
 
   const existingAdmin = await prisma.platformAdmin.findUnique({
