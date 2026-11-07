@@ -788,16 +788,32 @@ export class InventoryService {
       limit?: number;
     }
   ) {
+    let parsedStartDate: Date | undefined;
+    if (filters.startDate) {
+      const rawStart = String(filters.startDate);
+      parsedStartDate = rawStart.includes("T")
+        ? new Date(rawStart)
+        : new Date(`${rawStart}T00:00:00.000`);
+    }
+
+    let parsedEndDate: Date | undefined;
+    if (filters.endDate) {
+      const rawEnd = String(filters.endDate);
+      parsedEndDate = rawEnd.includes("T")
+        ? new Date(rawEnd)
+        : new Date(`${rawEnd}T23:59:59.999`);
+    }
+
     return await prisma.inventoryMovement.findMany({
       where: {
         tenantId,
         ...(filters.productId ? { productId: filters.productId } : {}),
         ...(filters.movementType ? { movementType: filters.movementType } : {}),
-        ...(filters.startDate || filters.endDate
+        ...(parsedStartDate || parsedEndDate
           ? {
               createdAt: {
-                ...(filters.startDate ? { gte: new Date(filters.startDate) } : {}),
-                ...(filters.endDate ? { lte: new Date(filters.endDate) } : {}),
+                ...(parsedStartDate ? { gte: parsedStartDate } : {}),
+                ...(parsedEndDate ? { lte: parsedEndDate } : {}),
               },
             }
           : {}),
