@@ -48,26 +48,41 @@ export interface RecordConsumptionDTO {
 
 export class InventoryService {
   /**
-   * Genera un código de sistema único no colisionante (ej: POL-0001 o GEN-0001)
+   * Genera un código de sistema único no colisionante (ej: POL-0001 o GEN-0001).
+   * Se filtra el prefijo en memoria sobre los códigos del tenant para evitar el operador SQL `LIKE ... COLLATE utf8mb4_bin`
+   * de Prisma 7 que causa el error MySQL 1267 (Illegal mix of collations) en servidores MariaDB/Hostinger.
    */
   private static async generateSystemCode(tx: Prisma.TransactionClient, tenantId: string, name: string): Promise<string> {
-    const cleanPrefix = name.substring(0, 3).toUpperCase().replace(/[^A-Z]/g, "ITM") || "ITM";
-    const lastProduct = await tx.product.findFirst({
-      where: {
-        tenantId,
-        systemCode: { startsWith: `${cleanPrefix}-` },
-      },
-      orderBy: { createdAt: "desc" },
+    const cleanPrefix =
+      name
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .substring(0, 3)
+        .toUpperCase()
+        .replace(/[^A-Z]/g, "I")
+        .padEnd(3, "X") || "ITM";
+
+    const existingCodes = await tx.product.findMany({
+      where: { tenantId },
       select: { systemCode: true },
     });
 
-    let nextNumber = 1;
-    if (lastProduct) {
-      const match = lastProduct.systemCode.match(/-(\d+)$/);
-      if (match && match[1]) {
-        nextNumber = parseInt(match[1], 10) + 1;
+    const prefixWithDash = `${cleanPrefix}-`;
+    let maxNumber = 0;
+
+    for (const item of existingCodes) {
+      if (item.systemCode && item.systemCode.toUpperCase().startsWith(prefixWithDash)) {
+        const match = item.systemCode.match(/-(\d+)$/);
+        if (match && match[1]) {
+          const num = parseInt(match[1], 10);
+          if (!isNaN(num) && num > maxNumber) {
+            maxNumber = num;
+          }
+        }
       }
     }
+
+    const nextNumber = maxNumber + 1;
     return `${cleanPrefix}-${String(nextNumber).padStart(4, "0")}`;
   }
 
@@ -489,19 +504,10 @@ export class InventoryService {
    * Listar productos del tenant con empaques y proveedores
    */
   static async listProducts(tenantId: string, search?: string) {
-    return await prisma.product.findMany({
+    const products = await prisma.product.findMany({
       where: {
         tenantId,
         isActive: true,
-        ...(search
-          ? {
-              OR: [
-                { name: { contains: search.trim() } },
-                { systemCode: { contains: search.trim() } },
-                { barcode: { contains: search.trim() } },
-              ],
-            }
-          : {}),
       },
       orderBy: { createdAt: "desc" },
       include: {
@@ -516,6 +522,15 @@ export class InventoryService {
         },
       },
     });
+
+    if (!search || !search.trim()) return products;
+    const q = search.trim().toLowerCase();
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.systemCode.toLowerCase().includes(q) ||
+        Boolean(p.barcode && p.barcode.toLowerCase().includes(q))
+    );
   }
 
   /**

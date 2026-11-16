@@ -37,21 +37,12 @@ export class SupplierService {
     tenantId: string,
     filters?: { search?: string; status?: SupplierStatus; restockDay?: number }
   ) {
-    return await prisma.supplier.findMany({
+    const suppliers = await prisma.supplier.findMany({
       where: {
         tenantId,
         isActive: true,
         ...(filters?.status ? { status: filters.status } : {}),
         ...(filters?.restockDay !== undefined ? { restockDay: Number(filters.restockDay) } : {}),
-        ...(filters?.search
-          ? {
-              OR: [
-                { name: { contains: filters.search.trim() } },
-                { contactName: { contains: filters.search.trim() } },
-                { phone: { contains: filters.search.trim() } },
-              ],
-            }
-          : {}),
       },
       orderBy: { name: "asc" },
       include: {
@@ -60,6 +51,15 @@ export class SupplierService {
         },
       },
     });
+
+    if (!filters?.search || !filters.search.trim()) return suppliers;
+    const q = filters.search.trim().toLowerCase();
+    return suppliers.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        Boolean(s.contactName && s.contactName.toLowerCase().includes(q)) ||
+        Boolean(s.phone && s.phone.toLowerCase().includes(q))
+    );
   }
 
   /**
