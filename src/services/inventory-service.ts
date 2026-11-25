@@ -574,6 +574,7 @@ export class InventoryService {
       barcode?: string;
       categoryId?: string;
       baseUnit?: string;
+      costPrice?: number;
       salePrice?: number;
       minStockAlert?: number;
       imageBase64?: string;
@@ -599,6 +600,16 @@ export class InventoryService {
     if (dto.baseUnit !== undefined) updateData.baseUnit = dto.baseUnit.trim();
     if (dto.minStockAlert !== undefined)
       updateData.minStockAlert = new Prisma.Decimal(dto.minStockAlert);
+    if (dto.costPrice !== undefined) {
+      const parsedCost = Number(dto.costPrice);
+      if (isNaN(parsedCost) || parsedCost < 0) {
+        throw new Error("El costo promedio (CPP) debe ser un número mayor o igual a 0");
+      }
+      updateData.costPrice = new Prisma.Decimal(parsedCost);
+      if (existing.salePriceFollowsCost && dto.salePrice === undefined) {
+        updateData.salePrice = new Prisma.Decimal(parsedCost);
+      }
+    }
     if (dto.imageBase64 !== undefined) updateData.imageBase64 = dto.imageBase64;
 
     // Si se modifica manualmente el precio de venta, se desactiva el seguimiento automático
@@ -654,6 +665,7 @@ export class InventoryService {
         name: existing.name,
         categoryId: existing.categoryId,
         barcode: existing.barcode,
+        costPrice: Number(existing.costPrice),
         salePrice: Number(existing.salePrice),
         minStockAlert: Number(existing.minStockAlert),
       },
@@ -661,6 +673,7 @@ export class InventoryService {
         name: updated.name,
         categoryId: updated.categoryId,
         barcode: updated.barcode,
+        costPrice: Number(updated.costPrice),
         salePrice: Number(updated.salePrice),
         minStockAlert: Number(updated.minStockAlert),
       },
