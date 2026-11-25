@@ -133,7 +133,7 @@ export function validateMovementReversalDomain(params: {
   }
 
   const reversalQuantity = -quantityChanged;
-  const restoredStock = Number((currentProductStock + reversalQuantity).toFixed(3));
+  const restoredStock = Number((currentProductStock + reversalQuantity).toFixed(4));
 
   if (restoredStock < 0) {
     throw new Error(
