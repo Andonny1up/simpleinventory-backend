@@ -683,14 +683,39 @@ export class InventoryService {
   }
 
   /**
-   * Baja lógica de producto (is_active = false)
+   * Baja lógica de producto (is_active = false).
+   * Solo se permite si el stock actual es 0 y no existen movimientos vigentes (no anulados) en el Kardex.
    */
   static async deleteProduct(tenantId: string, id: string, meta?: { userId?: string; username?: string }) {
     const existing = await prisma.product.findFirst({
-      where: { id, tenantId },
+      where: { id, tenantId, isActive: true },
     });
     if (!existing) {
       throw new Error("Producto no encontrado");
+    }
+
+    const currentStock = Number(existing.currentStock || 0);
+    if (currentStock > 0) {
+      throw new Error(
+        `No se puede eliminar "${existing.name}" porque aún tiene stock disponible (${currentStock} ${existing.baseUnit}s). Anula las entradas o ajusta el stock a 0 primero.`
+      );
+    }
+
+    const movements = await prisma.inventoryMovement.findMany({
+      where: { tenantId, productId: id },
+      select: { id: true, notes: true, referenceId: true },
+    });
+
+    const activeMovementsCount = movements.filter((m) => {
+      const isVoided = Boolean(m.notes && m.notes.includes("[ANULADO]"));
+      const isCounterEntry = Boolean(m.referenceId && m.referenceId.startsWith("ANULACION:"));
+      return !isVoided && !isCounterEntry;
+    }).length;
+
+    if (activeMovementsCount > 0) {
+      throw new Error(
+        `No se puede eliminar "${existing.name}" porque tiene ${activeMovementsCount} movimiento(s) activo(s) en el Kardex. Anula primero los movimientos erróneos.`
+      );
     }
 
     const updated = await prisma.product.update({

@@ -47,7 +47,10 @@ export class SupplierService {
       orderBy: { name: "asc" },
       include: {
         _count: {
-          select: { products: true, movements: true },
+          select: {
+            products: { where: { product: { isActive: true } } },
+            movements: true,
+          },
         },
       },
     });
@@ -70,6 +73,7 @@ export class SupplierService {
       where: { id, tenantId },
       include: {
         products: {
+          where: { product: { isActive: true } },
           orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
           include: {
             product: {
@@ -91,7 +95,10 @@ export class SupplierService {
           },
         },
         _count: {
-          select: { products: true, movements: true },
+          select: {
+            products: { where: { product: { isActive: true } } },
+            movements: true,
+          },
         },
       },
     });
@@ -132,7 +139,10 @@ export class SupplierService {
       },
       include: {
         _count: {
-          select: { products: true, movements: true },
+          select: {
+            products: { where: { product: { isActive: true } } },
+            movements: true,
+          },
         },
       },
     });
