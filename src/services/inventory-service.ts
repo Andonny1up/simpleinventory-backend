@@ -1018,7 +1018,9 @@ export class InventoryService {
     filters: {
       productId?: string;
       supplierId?: string;
+      supplierName?: string;
       movementType?: string;
+      direction?: "in" | "out";
       search?: string;
       startDate?: Date | string;
       endDate?: Date | string;
@@ -1029,7 +1031,7 @@ export class InventoryService {
     }
   ) {
     const view = filters.view === "batches" ? "batches" : "detailed";
-    const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize) || 20));
+    const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 20));
     const requestedPage = Math.max(1, Number(filters.page) || 1);
 
     const parsedStartDate = filters.startDate
@@ -1047,8 +1049,21 @@ export class InventoryService {
     if (filters.supplierId) {
       conditions.push(Prisma.sql`m.supplier_id = ${filters.supplierId}`);
     }
-    if (filters.onlyPositive) {
+    if (filters.supplierName && filters.supplierName !== "all") {
+      if (filters.supplierName === "__none__" || filters.supplierName === "Compra Directa / Sin Proveedor") {
+        conditions.push(
+          Prisma.sql`(m.supplier_name_snapshot IS NULL OR TRIM(m.supplier_name_snapshot) = '')`
+        );
+      } else {
+        conditions.push(
+          Prisma.sql`TRIM(m.supplier_name_snapshot) = ${filters.supplierName.trim()}`
+        );
+      }
+    }
+    if (filters.onlyPositive || filters.direction === "in") {
       conditions.push(Prisma.sql`m.quantity_changed > 0`);
+    } else if (filters.direction === "out") {
+      conditions.push(Prisma.sql`m.quantity_changed < 0`);
     }
     if (parsedStartDate) {
       conditions.push(Prisma.sql`m.created_at >= ${parsedStartDate}`);
@@ -1080,6 +1095,7 @@ export class InventoryService {
         OR m.notes LIKE ${likePattern}
         OR m.reference_id LIKE ${likePattern}
         OR m.supplier_name_snapshot LIKE ${likePattern}
+        OR m.package_info LIKE ${likePattern}
       )`);
     }
 

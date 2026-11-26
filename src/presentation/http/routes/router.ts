@@ -5,6 +5,7 @@ import { createTenantRouter } from "./tenant.routes";
 import { createSupplierRouter } from "./supplier.routes";
 import { createProductRouter } from "./product.routes";
 import { createMovementRouter } from "./movement.routes";
+import { createReportRouter } from "./report.routes";
 import { createScoutRouter } from "./scout.routes";
 import { createAuditRouter } from "./audit.routes";
 import { createRoleRouter } from "./role.routes";
@@ -57,6 +58,9 @@ export function createRouter(): Router {
 
   // Movimientos & Kardex (Compras, Consumos, Kardex)
   router.use("/movements", createMovementRouter());
+
+  // Reportes Ejecutivos y Analítica SQL en Servidor
+  router.use("/reports", createReportRouter());
 
   // Módulo de Notas Rápidas y Comparador en Campo (Móvil)
   router.use("/scout", createScoutRouter());

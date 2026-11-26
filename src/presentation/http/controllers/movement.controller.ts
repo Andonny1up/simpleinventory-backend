@@ -8,7 +8,9 @@ export class MovementController {
       const {
         productId,
         supplierId,
+        supplierName,
         movementType,
+        direction,
         search,
         startDate,
         endDate,
@@ -27,7 +29,9 @@ export class MovementController {
         const result = await InventoryService.getKardexMovementsPaginated(req.tenantId!, {
           productId: productId ? String(productId) : undefined,
           supplierId: supplierId ? String(supplierId) : undefined,
+          supplierName: supplierName ? String(supplierName) : undefined,
           movementType: movementType ? String(movementType) : undefined,
+          direction: direction === "in" || direction === "out" ? direction : undefined,
           search: search ? String(search) : undefined,
           startDate: startDate ? String(startDate) : undefined,
           endDate: endDate ? String(endDate) : undefined,
