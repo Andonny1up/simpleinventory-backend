@@ -1407,15 +1407,23 @@ export class InventoryService {
         throw new Error("Movimiento de Kardex no encontrado");
       }
 
-      // Verificar si existen movimientos posteriores de este mismo producto que dependan de este saldo/CPP
-      const subsequentCount = await tx.inventoryMovement.count({
+      // Verificar si existen movimientos ACTIVOS posteriores de este mismo producto que dependan de este saldo/CPP
+      // (Se ignoran movimientos [ANULADO] y contra-asientos ANULACION: para permitir anular en cadena de atrás hacia adelante)
+      const subsequentMovements = await tx.inventoryMovement.findMany({
         where: {
           tenantId,
           productId: target.productId,
           id: { not: target.id },
           createdAt: { gt: target.createdAt },
         },
+        select: { id: true, notes: true, referenceId: true },
       });
+
+      const subsequentCount = subsequentMovements.filter((m) => {
+        const isVoided = Boolean(m.notes && m.notes.includes("[ANULADO]"));
+        const isCounter = Boolean(m.referenceId && m.referenceId.startsWith("ANULACION:"));
+        return !isVoided && !isCounter;
+      }).length;
 
       const { reversalQuantity, restoredStock, restoredCostPrice } =
         validateMovementReversalDomain({
