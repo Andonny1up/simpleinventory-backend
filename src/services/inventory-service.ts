@@ -1495,6 +1495,7 @@ export class InventoryService {
     items: Array<{
       productId: string;
       package?: PackageInput;
+      updatePackageTemplate?: boolean;
       directQuantity?: number;
       directUnitCost?: number;
       notes?: string;
@@ -1603,29 +1604,38 @@ export class InventoryService {
           data: updateData,
         });
 
-        // Si entró con empaque, actualizar o guardar el empaque habitual del producto
+        // Solo crear/actualizar plantilla de empaque si el usuario lo solicitó explícitamente
+        // o si el producto todavía no tenía ningún empaque guardado (evita mutaciones silenciosas).
         if (item.package && item.package.packageName && Number(item.package.unitsCount) > 0) {
-          const existingPkg = await tx.productPackage.findFirst({
-            where: { productId: product.id, packageName: item.package.packageName.trim() },
+          const existingPackagesCount = await tx.productPackage.count({
+            where: { productId: product.id },
           });
-          if (existingPkg) {
-            await tx.productPackage.update({
-              where: { id: existingPkg.id },
-              data: {
-                unitsCount: new Prisma.Decimal(item.package.unitsCount),
-                packageCost: new Prisma.Decimal(item.package.packageCost || 0),
-              },
+          const shouldSyncTemplate =
+            Boolean(item.updatePackageTemplate) || existingPackagesCount === 0;
+
+          if (shouldSyncTemplate) {
+            const existingPkg = await tx.productPackage.findFirst({
+              where: { productId: product.id, packageName: item.package.packageName.trim() },
             });
-          } else {
-            await tx.productPackage.create({
-              data: {
-                productId: product.id,
-                packageName: item.package.packageName.trim(),
-                unitsCount: new Prisma.Decimal(item.package.unitsCount),
-                packageCost: new Prisma.Decimal(item.package.packageCost || 0),
-                packageSalePrice: new Prisma.Decimal(item.package.packageCost || 0),
-              },
-            });
+            if (existingPkg) {
+              await tx.productPackage.update({
+                where: { id: existingPkg.id },
+                data: {
+                  unitsCount: new Prisma.Decimal(item.package.unitsCount),
+                  packageCost: new Prisma.Decimal(item.package.packageCost || 0),
+                },
+              });
+            } else {
+              await tx.productPackage.create({
+                data: {
+                  productId: product.id,
+                  packageName: item.package.packageName.trim(),
+                  unitsCount: new Prisma.Decimal(item.package.unitsCount),
+                  packageCost: new Prisma.Decimal(item.package.packageCost || 0),
+                  packageSalePrice: new Prisma.Decimal(item.package.packageCost || 0),
+                },
+              });
+            }
           }
         }
 
@@ -1923,13 +1933,56 @@ export class InventoryService {
         },
       });
 
-      // 2. Restaurar el stock y el Costo Promedio Ponderado del producto
+      // 2. Restaurar el stock, el Costo Promedio Ponderado y (si corresponde) lastPurchaseCost
+      let finalRestoredCostPrice = restoredCostPrice;
+      const productUpdateData: any = {
+        currentStock: new Prisma.Decimal(restoredStock),
+      };
+
+      const wasPositiveEntry =
+        (target.movementType === "COMPRA" || target.movementType === "AJUSTE") &&
+        Number(target.quantityChanged) > 0;
+
+      if (wasPositiveEntry) {
+        const previousPurchases = await tx.inventoryMovement.findMany({
+          where: {
+            tenantId,
+            productId: target.productId,
+            id: { not: target.id },
+            movementType: "COMPRA",
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 25,
+          select: { id: true, unitCost: true, notes: true, referenceId: true },
+        });
+        const prevActivePurchase = previousPurchases.find((m) => {
+          const isVoided = Boolean(m.notes && m.notes.includes("[ANULADO]"));
+          const isCounter = Boolean(m.referenceId && m.referenceId.startsWith("ANULACION:"));
+          return !isVoided && !isCounter;
+        });
+
+        if (restoredStock === 0) {
+          // Si al anular la única compra/entrada el stock vuelve a 0, no dejar el precio erróneo congelado
+          finalRestoredCostPrice = prevActivePurchase
+            ? round4(Number(prevActivePurchase.unitCost))
+            : 0;
+          productUpdateData.lastPurchaseCost = new Prisma.Decimal(finalRestoredCostPrice);
+        } else if (target.movementType === "COMPRA") {
+          productUpdateData.lastPurchaseCost = new Prisma.Decimal(
+            prevActivePurchase ? round4(Number(prevActivePurchase.unitCost)) : finalRestoredCostPrice
+          );
+        }
+
+        if (target.product.salePriceFollowsCost) {
+          productUpdateData.salePrice = new Prisma.Decimal(finalRestoredCostPrice);
+        }
+      }
+
+      productUpdateData.costPrice = new Prisma.Decimal(finalRestoredCostPrice);
+
       await tx.product.update({
         where: { id: target.productId },
-        data: {
-          currentStock: new Prisma.Decimal(restoredStock),
-          costPrice: new Prisma.Decimal(restoredCostPrice),
-        },
+        data: productUpdateData,
       });
 
       // 3. Crear el Contra-Asiento inmutable en el Kardex
@@ -1969,7 +2022,7 @@ export class InventoryService {
             stock: Number(target.product.currentStock),
             costPrice: Number(target.product.costPrice),
           },
-          newValues: { stock: restoredStock, costPrice: restoredCostPrice },
+          newValues: { stock: restoredStock, costPrice: finalRestoredCostPrice },
         },
         tx
       );
@@ -1978,7 +2031,7 @@ export class InventoryService {
         voidedMovementId: target.id,
         counterMovement,
         restoredStock,
-        restoredCostPrice,
+        restoredCostPrice: finalRestoredCostPrice,
       };
     });
   }
