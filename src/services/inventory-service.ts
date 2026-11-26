@@ -605,9 +605,17 @@ export class InventoryService {
       if (isNaN(parsedCost) || parsedCost < 0) {
         throw new Error("El costo promedio (CPP) debe ser un número mayor o igual a 0");
       }
-      updateData.costPrice = new Prisma.Decimal(parsedCost);
-      if (existing.salePriceFollowsCost && dto.salePrice === undefined) {
-        updateData.salePrice = new Prisma.Decimal(parsedCost);
+      const isChangingCost = Math.abs(parsedCost - Number(existing.costPrice)) > 0.00001;
+      if (isChangingCost) {
+        if (Number(existing.currentStock) > 0) {
+          throw new Error(
+            "No se puede modificar el costo promedio (CPP) manualmente mientras el producto tenga stock en bodega. Anula la entrada errónea en el Kardex y regístrala nuevamente."
+          );
+        }
+        updateData.costPrice = new Prisma.Decimal(parsedCost);
+        if (existing.salePriceFollowsCost && dto.salePrice === undefined) {
+          updateData.salePrice = new Prisma.Decimal(parsedCost);
+        }
       }
     }
     if (dto.imageBase64 !== undefined) updateData.imageBase64 = dto.imageBase64;
