@@ -5,15 +5,58 @@ import { InventoryService } from "../../../services/inventory-service";
 export class MovementController {
   static async getKardexMovements(req: AuthenticatedRequest, res: Response) {
     try {
-      const { productId, movementType, startDate, endDate, limit } = req.query;
-      const movements = await InventoryService.getKardexMovements(req.tenantId!, {
-        productId: productId ? String(productId) : undefined,
-        movementType: movementType as any,
-        startDate: startDate ? String(startDate) : undefined,
-        endDate: endDate ? String(endDate) : undefined,
-        limit: limit ? Number(limit) : undefined,
-      });
-      res.json({ success: true, data: movements });
+      const {
+        productId,
+        supplierId,
+        movementType,
+        search,
+        startDate,
+        endDate,
+        onlyPositive,
+        view,
+        page,
+        pageSize,
+        limit,
+        paginated,
+      } = req.query;
+
+      const wantsPaginated =
+        page !== undefined || pageSize !== undefined || paginated === "true" || view === "batches";
+
+      if (wantsPaginated) {
+        const result = await InventoryService.getKardexMovementsPaginated(req.tenantId!, {
+          productId: productId ? String(productId) : undefined,
+          supplierId: supplierId ? String(supplierId) : undefined,
+          movementType: movementType ? String(movementType) : undefined,
+          search: search ? String(search) : undefined,
+          startDate: startDate ? String(startDate) : undefined,
+          endDate: endDate ? String(endDate) : undefined,
+          onlyPositive: onlyPositive === "true" || onlyPositive === "1",
+          view: view === "batches" ? "batches" : "detailed",
+          page: page ? Number(page) : 1,
+          pageSize: pageSize ? Number(pageSize) : 20,
+        });
+
+        return res.json({
+          success: true,
+          data: result.meta.view === "batches" ? result.batches : result.items,
+          meta: result.meta,
+        });
+      }
+
+      const [movements, total] = await Promise.all([
+        InventoryService.getKardexMovements(req.tenantId!, {
+          productId: productId ? String(productId) : undefined,
+          supplierId: supplierId ? String(supplierId) : undefined,
+          movementType: movementType as any,
+          startDate: startDate ? String(startDate) : undefined,
+          endDate: endDate ? String(endDate) : undefined,
+          limit: limit ? Number(limit) : undefined,
+        }),
+        InventoryService.countKardexMovements(req.tenantId!),
+      ]);
+
+      res.json({ success: true, data: movements, meta: { total } });
     } catch (err: any) {
       res.status(500).json({ success: false, error: { message: err.message } });
     }

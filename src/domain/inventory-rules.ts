@@ -13,8 +13,18 @@ export interface PurchaseValuationResult {
 }
 
 /**
+ * Redondeo determinista a 4 decimales (alineado con DECIMAL(16,4) en BD)
+ * para evitar residuos IEEE-754 como 1.38e-16 o 0.09999999999999998.
+ */
+export function round4(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Number(value.toFixed(4));
+}
+
+/**
  * Regla de Dominio: Calcula las unidades base, el desembolso total y el costo unitario
  * tanto para compras por empaque (ej. 24 cajas x 10 a $2,000) como por unidades sueltas.
+ * Rechaza costos negativos o dimensiones inválidas de empaque.
  */
 export function calculatePurchaseValuation(params: {
   package?: PackageCalculationInput;
@@ -23,20 +33,68 @@ export function calculatePurchaseValuation(params: {
 }): PurchaseValuationResult {
   const { package: pkg, directQuantity, directUnitCost } = params;
 
-  if (pkg && pkg.unitsCount > 0 && (pkg.packagesQty ?? 0) > 0) {
-    const packagesQty = pkg.packagesQty as number;
-    const totalUnits = pkg.unitsCount * packagesQty;
-    const totalMoney = pkg.packageCost * packagesQty;
-    const unitCost = totalUnits > 0 ? totalMoney / totalUnits : 0;
-    const packageInfoStr = `${packagesQty} ${pkg.packageName} (x${pkg.unitsCount})`;
+  if (pkg) {
+    const unitsCount = Number(pkg.unitsCount);
+    const packagesQty = Number(pkg.packagesQty ?? 0);
+    const packageCost = Number(pkg.packageCost ?? 0);
+
+    if (!Number.isFinite(unitsCount) || unitsCount <= 0) {
+      throw new Error("Las unidades por empaque deben ser mayores a 0.");
+    }
+    if (!Number.isFinite(packagesQty) || packagesQty <= 0) {
+      throw new Error("La cantidad de empaques debe ser mayor a 0.");
+    }
+    if (!Number.isFinite(packageCost) || packageCost < 0) {
+      throw new Error("El costo del empaque no puede ser negativo.");
+    }
+
+    const totalUnits = round4(unitsCount * packagesQty);
+    const totalMoney = round4(packageCost * packagesQty);
+    const unitCost = totalUnits > 0 ? round4(totalMoney / totalUnits) : 0;
+    const packageInfoStr = `${packagesQty} ${pkg.packageName} (x${unitsCount})`;
     return { totalUnits, totalMoney, unitCost, packageInfoStr };
   }
 
-  const totalUnits = directQuantity || 0;
-  const unitCost = directUnitCost || 0;
-  const totalMoney = totalUnits * unitCost;
+  const totalUnits = round4(Number(directQuantity ?? 0));
+  const unitCost = round4(Number(directUnitCost ?? 0));
+
+  if (!Number.isFinite(totalUnits) || totalUnits < 0) {
+    throw new Error("La cantidad de entrada no puede ser negativa.");
+  }
+  if (!Number.isFinite(unitCost) || unitCost < 0) {
+    throw new Error("El costo unitario no puede ser negativo.");
+  }
+
+  const totalMoney = round4(totalUnits * unitCost);
   const packageInfoStr = `${totalUnits} unidades sueltas`;
   return { totalUnits, totalMoney, unitCost, packageInfoStr };
+}
+
+/**
+ * Regla de Dominio: Normaliza la valoración de una entrada positiva (COMPRA o AJUSTE).
+ * - Si es AJUSTE positivo y el usuario dejó costo $0 existiendo un CPP previo > 0,
+ *   valora el ajuste al CPP actual para NO diluir el costo real ni guardar totalAmount=0 con unitCost>0.
+ * - Si es COMPRA con costo $0 (bonificación/muestra), mantiene unitCost=0 y totalMoney=0 coherentemente.
+ */
+export function resolvePositiveEntryValuation(params: {
+  movementType: "COMPRA" | "AJUSTE";
+  boughtUnits: number;
+  unitCost: number;
+  totalMoney: number;
+  previousCostPrice: number;
+}): { effectiveUnitCost: number; effectiveTotalMoney: number } {
+  const { movementType, boughtUnits, unitCost, totalMoney, previousCostPrice } = params;
+
+  if (movementType === "AJUSTE" && unitCost === 0 && previousCostPrice > 0) {
+    const effectiveUnitCost = round4(previousCostPrice);
+    const effectiveTotalMoney = round4(boughtUnits * effectiveUnitCost);
+    return { effectiveUnitCost, effectiveTotalMoney };
+  }
+
+  return {
+    effectiveUnitCost: round4(unitCost),
+    effectiveTotalMoney: round4(totalMoney),
+  };
 }
 
 /**
@@ -51,35 +109,56 @@ export function calculateWeightedAverageCostDomain(params: {
 }): { newStock: number; newWeightedCost: number } {
   const { previousStock, previousCostPrice, boughtUnits, totalPurchaseCost, purchaseUnitCost } =
     params;
-  const safePrevStock = Math.max(0, previousStock);
-  const newStock = safePrevStock + boughtUnits;
+  if (!Number.isFinite(boughtUnits) || boughtUnits <= 0) {
+    throw new Error("Las unidades compradas deben ser mayores a 0.");
+  }
+  if (!Number.isFinite(totalPurchaseCost) || totalPurchaseCost < 0) {
+    throw new Error("El monto total de compra no puede ser negativo.");
+  }
+  if (!Number.isFinite(purchaseUnitCost) || purchaseUnitCost < 0) {
+    throw new Error("El costo unitario de compra no puede ser negativo.");
+  }
+
+  const safePrevStock = Math.max(0, round4(previousStock));
+  const safePrevCost = Math.max(0, round4(previousCostPrice));
+  const newStock = round4(safePrevStock + boughtUnits);
   const newWeightedCost =
     newStock > 0
-      ? (safePrevStock * previousCostPrice + totalPurchaseCost) / newStock
-      : purchaseUnitCost;
+      ? round4((safePrevStock * safePrevCost + totalPurchaseCost) / newStock)
+      : round4(purchaseUnitCost);
 
-  return { newStock, newWeightedCost };
+  return { newStock, newWeightedCost: Math.max(0, newWeightedCost) };
 }
 
 /**
  * Regla de Dominio: Calcula el consumo interno en cocina (o merma / ajuste de salida)
  * al costo promedio ponderado actual con utilidad $0.00.
+ * Usa redondeo a 4 decimales para evitar falsos "Stock insuficiente" por IEEE-754.
  */
 export function calculateConsumptionValuationDomain(params: {
   currentStock: number;
   currentCostPrice: number;
   quantity: number;
 }): { newStock: number; unitCost: number; totalAmount: number; grossProfit: number } {
-  const { currentStock, currentCostPrice, quantity } = params;
-  if (currentStock < quantity) {
-    throw new Error(`Stock insuficiente. Stock actual: ${currentStock}, requerido: ${quantity}`);
+  const safeCurrentStock = round4(Number(params.currentStock));
+  const safeUnitCost = Math.max(0, round4(Number(params.currentCostPrice)));
+  const safeQuantity = round4(Number(params.quantity));
+
+  if (!Number.isFinite(safeQuantity) || safeQuantity <= 0) {
+    throw new Error("La cantidad a retirar debe ser mayor a 0.");
   }
-  const newStock = currentStock - quantity;
-  const unitCost = currentCostPrice;
-  const totalAmount = quantity * unitCost;
+
+  if (safeCurrentStock < safeQuantity) {
+    throw new Error(
+      `Stock insuficiente. Stock actual: ${safeCurrentStock}, requerido: ${safeQuantity}`
+    );
+  }
+
+  const newStock = Math.max(0, round4(safeCurrentStock - safeQuantity));
+  const totalAmount = round4(safeQuantity * safeUnitCost);
   return {
     newStock,
-    unitCost,
+    unitCost: safeUnitCost,
     totalAmount,
     grossProfit: 0,
   };
@@ -89,6 +168,8 @@ export function calculateConsumptionValuationDomain(params: {
  * Regla de Dominio: Candado de Seguridad para Anulación de Movimientos por Contra-Asiento.
  * Impide anular un movimiento si ya hubo consumos/movimientos posteriores de ese producto
  * o si al revertir una entrada el stock quedaría en negativo.
+ * Usa `currentProductStock` (no `stockAfter`) para restaurar correctamente el CPP incluso tras retrofechas,
+ * y revierte el CPP tanto en COMPRA como en AJUSTE positivo.
  */
 export function validateMovementReversalDomain(params: {
   movementType: string;
@@ -109,7 +190,6 @@ export function validateMovementReversalDomain(params: {
   const {
     movementType,
     quantityChanged,
-    stockAfter,
     totalAmount,
     notes,
     referenceId,
@@ -132,8 +212,8 @@ export function validateMovementReversalDomain(params: {
     );
   }
 
-  const reversalQuantity = -quantityChanged;
-  const restoredStock = Number((currentProductStock + reversalQuantity).toFixed(4));
+  const reversalQuantity = round4(-quantityChanged);
+  const restoredStock = round4(currentProductStock + reversalQuantity);
 
   if (restoredStock < 0) {
     throw new Error(
@@ -141,15 +221,16 @@ export function validateMovementReversalDomain(params: {
     );
   }
 
-  // Si se anula una COMPRA que era el último movimiento del producto, restauramos también el CPP previo
-  let restoredCostPrice = currentProductCostPrice;
-  if (movementType === "COMPRA" && quantityChanged > 0) {
-    const prevStock = stockAfter - quantityChanged;
+  // Si se anula una entrada positiva (COMPRA o AJUSTE) que era el último movimiento activo,
+  // restauramos el CPP usando el stock actual real (evita descuadre por retrofechas).
+  let restoredCostPrice = round4(currentProductCostPrice);
+  if ((movementType === "COMPRA" || movementType === "AJUSTE") && quantityChanged > 0) {
+    const prevStock = restoredStock;
     if (prevStock > 0) {
-      const prevTotalValue = stockAfter * currentProductCostPrice - totalAmount;
-      restoredCostPrice = Math.max(0, Number((prevTotalValue / prevStock).toFixed(4)));
+      const prevTotalValue = currentProductStock * currentProductCostPrice - totalAmount;
+      restoredCostPrice = Math.max(0, round4(prevTotalValue / prevStock));
     } else {
-      restoredCostPrice = currentProductCostPrice;
+      restoredCostPrice = round4(currentProductCostPrice);
     }
   }
 

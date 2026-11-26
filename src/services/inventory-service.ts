@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "../infrastructure/database/prisma-client";
 import { Prisma } from "@prisma/client";
 import { AuditService } from "./audit-service";
@@ -6,6 +7,8 @@ import {
   calculateWeightedAverageCostDomain,
   calculateConsumptionValuationDomain,
   validateMovementReversalDomain,
+  resolvePositiveEntryValuation,
+  round4,
 } from "../domain/inventory-rules";
 
 export interface PackageInput {
@@ -296,10 +299,11 @@ export class InventoryService {
     notes?: string;
   }) {
     return await prisma.$transaction(async (tx) => {
+      await this.lockProductRows(tx, dto.tenantId, [dto.productId]);
       const product = await tx.product.findFirst({
-        where: { id: dto.productId, tenantId: dto.tenantId },
+        where: { id: dto.productId, tenantId: dto.tenantId, isActive: true },
       });
-      if (!product) throw new Error("Producto no encontrado");
+      if (!product) throw new Error("Producto no encontrado o inactivo");
 
       const supplier = await tx.supplier.findFirst({
         where: { id: dto.supplierId, tenantId: dto.tenantId },
@@ -412,10 +416,11 @@ export class InventoryService {
    */
   static async recordConsumption(dto: RecordConsumptionDTO) {
     return await prisma.$transaction(async (tx) => {
+      await this.lockProductRows(tx, dto.tenantId, [dto.productId]);
       const product = await tx.product.findFirst({
-        where: { id: dto.productId, tenantId: dto.tenantId },
+        where: { id: dto.productId, tenantId: dto.tenantId, isActive: true },
       });
-      if (!product) throw new Error("Producto no encontrado");
+      if (!product) throw new Error("Producto no encontrado o inactivo");
 
       const prevStock = Number(product.currentStock);
       const { newStock, unitCost, totalAmount } = calculateConsumptionValuationDomain({
@@ -837,38 +842,150 @@ export class InventoryService {
   }
 
   /**
-   * Obtener movimientos de Kardex con filtros
+   * Bloqueo pesimista a nivel de fila (SELECT ... FOR UPDATE) ordenado por ID
+   * para evitar Lost Updates en consumos/compras simultáneas sin riesgo de deadlocks.
+   */
+  private static async lockProductRows(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    productIds: string[]
+  ): Promise<void> {
+    const sortedIds = Array.from(new Set(productIds.filter(Boolean))).sort();
+    if (sortedIds.length === 0) return;
+    await tx.$queryRaw(
+      Prisma.sql`SELECT id FROM products WHERE tenant_id = ${tenantId} AND id IN (${Prisma.join(
+        sortedIds
+      )}) FOR UPDATE`
+    );
+  }
+
+  private static parseFilterDate(raw: Date | string, boundary: "start" | "end"): Date {
+    if (raw instanceof Date) return raw;
+    const str = String(raw);
+    if (str.includes("T")) return new Date(str);
+    return boundary === "start" ? new Date(`${str}T00:00:00.000`) : new Date(`${str}T23:59:59.999`);
+  }
+
+  /**
+   * Enriquecer los movimientos de la página actual con:
+   * - `voidStatus`: evaluación real contra la BD completa usando MAX(created_at) por producto.
+   * - `counterEntry`: contra-asiento ANULACION:<id> vinculado cuando está anulado.
+   */
+  private static async enrichMovementsWithVoidMetadata(tenantId: string, rows: any[]) {
+    if (rows.length === 0) return [];
+
+    const productIds = Array.from(new Set(rows.map((r) => r.productId).filter(Boolean)));
+    const latestActiveByProduct = new Map<string, number>();
+
+    if (productIds.length > 0) {
+      const latestRows = await prisma.$queryRaw<
+        Array<{ productId: string; maxCreatedAt: Date | string | null }>
+      >(Prisma.sql`
+        SELECT
+          m.product_id AS productId,
+          MAX(m.created_at) AS maxCreatedAt
+        FROM inventory_movements m
+        WHERE m.tenant_id = ${tenantId}
+          AND m.product_id IN (${Prisma.join(productIds)})
+          AND (m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')
+          AND (m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')
+        GROUP BY m.product_id
+      `);
+      for (const lr of latestRows) {
+        if (lr.maxCreatedAt) {
+          latestActiveByProduct.set(lr.productId, new Date(lr.maxCreatedAt).getTime());
+        }
+      }
+    }
+
+    const voidedIds = rows
+      .filter((r) => Boolean(r.notes && String(r.notes).includes("[ANULADO]")))
+      .map((r) => r.id);
+
+    const counterByOriginalId = new Map<string, any>();
+    if (voidedIds.length > 0) {
+      const refIds = voidedIds.map((id) => `ANULACION:${id}`);
+      const counters = await prisma.inventoryMovement.findMany({
+        where: { tenantId, referenceId: { in: refIds } },
+        include: {
+          product: { select: { id: true, name: true, systemCode: true, baseUnit: true } },
+          supplier: { select: { id: true, name: true } },
+          user: { select: { id: true, name: true, username: true } },
+        },
+      });
+      for (const c of counters) {
+        if (c.referenceId?.startsWith("ANULACION:")) {
+          counterByOriginalId.set(c.referenceId.slice("ANULACION:".length), c);
+        }
+      }
+    }
+
+    return rows.map((row) => {
+      const notes = row.notes || "";
+      const refId = row.referenceId || "";
+      const isAlreadyVoided = notes.includes("[ANULADO]");
+      const isCounterEntry = refId.startsWith("ANULACION:");
+      const qtyChanged = Number(row.quantityChanged);
+      const currentStock = Number(row.product?.currentStock ?? 0);
+      const rowTime = new Date(row.createdAt).getTime();
+      const maxActiveTime = latestActiveByProduct.get(row.productId);
+
+      let canVoid = false;
+      let lockReason: string | null = null;
+
+      if (isAlreadyVoided) {
+        lockReason = "Este movimiento ya fue anulado.";
+      } else if (isCounterEntry) {
+        lockReason = "Es un contra-asiento de anulación inmutable.";
+      } else if (maxActiveTime !== undefined && maxActiveTime > rowTime) {
+        lockReason =
+          "Este insumo ya tuvo movimientos o consumos posteriores. Usa 'Ajuste de Inventario' por la diferencia.";
+      } else if (qtyChanged > 0 && round4(currentStock) < round4(qtyChanged)) {
+        lockReason =
+          "Parte de este stock ya fue consumido. Usa 'Ajuste de Inventario' por la diferencia.";
+      } else {
+        canVoid = true;
+      }
+
+      return {
+        ...row,
+        voidStatus: {
+          canVoid,
+          isAlreadyVoided,
+          isCounterEntry,
+          lockReason,
+        },
+        counterEntry: isAlreadyVoided ? counterByOriginalId.get(row.id) || null : null,
+      };
+    });
+  }
+
+  /**
+   * Obtener movimientos de Kardex (modo legacy compatible con Reportes y Dashboard).
    */
   static async getKardexMovements(
     tenantId: string,
     filters: {
       productId?: string;
+      supplierId?: string;
       movementType?: any;
       startDate?: Date | string;
       endDate?: Date | string;
       limit?: number;
     }
   ) {
-    let parsedStartDate: Date | undefined;
-    if (filters.startDate) {
-      const rawStart = String(filters.startDate);
-      parsedStartDate = rawStart.includes("T")
-        ? new Date(rawStart)
-        : new Date(`${rawStart}T00:00:00.000`);
-    }
-
-    let parsedEndDate: Date | undefined;
-    if (filters.endDate) {
-      const rawEnd = String(filters.endDate);
-      parsedEndDate = rawEnd.includes("T")
-        ? new Date(rawEnd)
-        : new Date(`${rawEnd}T23:59:59.999`);
-    }
+    const parsedStartDate = filters.startDate
+      ? this.parseFilterDate(filters.startDate, "start")
+      : undefined;
+    const parsedEndDate = filters.endDate
+      ? this.parseFilterDate(filters.endDate, "end")
+      : undefined;
 
     return await prisma.inventoryMovement.findMany({
       where: {
         tenantId,
         ...(filters.productId ? { productId: filters.productId } : {}),
+        ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
         ...(filters.movementType ? { movementType: filters.movementType } : {}),
         ...(parsedStartDate || parsedEndDate
           ? {
@@ -879,14 +996,319 @@ export class InventoryService {
             }
           : {}),
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: filters.limit ? Number(filters.limit) : 100,
       include: {
-        product: { select: { id: true, name: true, systemCode: true, baseUnit: true } },
+        product: {
+          select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
+        },
         supplier: { select: { id: true, name: true } },
         user: { select: { id: true, name: true, username: true } },
       },
     });
+  }
+
+  /**
+   * Consulta de Kardex con filtros reales en SQL y paginación desde el servidor
+   * (soporta vista detallada y vista agrupada por lotes, siempre ordenando lo último agregado primero).
+   * Usa SQL parametrizado sin `COLLATE utf8mb4_bin` para máxima compatibilidad con MariaDB.
+   */
+  static async getKardexMovementsPaginated(
+    tenantId: string,
+    filters: {
+      productId?: string;
+      supplierId?: string;
+      movementType?: string;
+      search?: string;
+      startDate?: Date | string;
+      endDate?: Date | string;
+      onlyPositive?: boolean;
+      view?: "detailed" | "batches";
+      page?: number;
+      pageSize?: number;
+    }
+  ) {
+    const view = filters.view === "batches" ? "batches" : "detailed";
+    const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize) || 20));
+    const requestedPage = Math.max(1, Number(filters.page) || 1);
+
+    const parsedStartDate = filters.startDate
+      ? this.parseFilterDate(filters.startDate, "start")
+      : undefined;
+    const parsedEndDate = filters.endDate
+      ? this.parseFilterDate(filters.endDate, "end")
+      : undefined;
+
+    const conditions: Prisma.Sql[] = [Prisma.sql`m.tenant_id = ${tenantId}`];
+
+    if (filters.productId) {
+      conditions.push(Prisma.sql`m.product_id = ${filters.productId}`);
+    }
+    if (filters.supplierId) {
+      conditions.push(Prisma.sql`m.supplier_id = ${filters.supplierId}`);
+    }
+    if (filters.onlyPositive) {
+      conditions.push(Prisma.sql`m.quantity_changed > 0`);
+    }
+    if (parsedStartDate) {
+      conditions.push(Prisma.sql`m.created_at >= ${parsedStartDate}`);
+    }
+    if (parsedEndDate) {
+      conditions.push(Prisma.sql`m.created_at <= ${parsedEndDate}`);
+    }
+
+    const rawType = (filters.movementType || "ALL").toUpperCase();
+    const validDbTypes = new Set(["COMPRA", "CONSUMO", "MERMA", "AJUSTE", "VENTA"]);
+    if (rawType === "VOIDED") {
+      conditions.push(Prisma.sql`m.notes LIKE '%[ANULADO]%'`);
+    } else {
+      conditions.push(Prisma.sql`(m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')`);
+      conditions.push(
+        Prisma.sql`(m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')`
+      );
+      if (validDbTypes.has(rawType)) {
+        conditions.push(Prisma.sql`m.movement_type = ${rawType}`);
+      }
+    }
+
+    const cleanSearch = filters.search?.trim();
+    if (cleanSearch) {
+      const likePattern = `%${cleanSearch}%`;
+      conditions.push(Prisma.sql`(
+        p.name LIKE ${likePattern}
+        OR p.system_code LIKE ${likePattern}
+        OR m.notes LIKE ${likePattern}
+        OR m.reference_id LIKE ${likePattern}
+        OR m.supplier_name_snapshot LIKE ${likePattern}
+      )`);
+    }
+
+    const whereClause = Prisma.join(conditions, " AND ");
+
+    // Contador real de anulados (para el badge de pestaña Anulados)
+    const voidedConditions: Prisma.Sql[] = [
+      Prisma.sql`m.tenant_id = ${tenantId}`,
+      Prisma.sql`m.notes LIKE '%[ANULADO]%'`,
+    ];
+    if (filters.productId) {
+      voidedConditions.push(Prisma.sql`m.product_id = ${filters.productId}`);
+    }
+    if (filters.supplierId) {
+      voidedConditions.push(Prisma.sql`m.supplier_id = ${filters.supplierId}`);
+    }
+    const voidedWhereClause = Prisma.join(voidedConditions, " AND ");
+
+    const [voidedCountRow] = await prisma.$queryRaw<Array<{ cnt: bigint | number }>>(Prisma.sql`
+      SELECT COUNT(*) AS cnt
+      FROM inventory_movements m
+      WHERE ${voidedWhereClause}
+    `);
+    const voidedCount = Number(voidedCountRow?.cnt || 0);
+
+    if (view === "detailed") {
+      const [aggRow] = await prisma.$queryRaw<
+        Array<{ total: bigint | number; totalAmount: any }>
+      >(Prisma.sql`
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(m.total_amount), 0) AS totalAmount
+        FROM inventory_movements m
+        LEFT JOIN products p ON p.id = m.product_id
+        WHERE ${whereClause}
+      `);
+
+      const total = Number(aggRow?.total || 0);
+      const totalAmount = round4(Number(aggRow?.totalAmount || 0));
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.min(requestedPage, totalPages);
+      const offset = (page - 1) * pageSize;
+
+      const idRows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT m.id
+        FROM inventory_movements m
+        LEFT JOIN products p ON p.id = m.product_id
+        WHERE ${whereClause}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT ${pageSize} OFFSET ${offset}
+      `);
+
+      const orderedIds = idRows.map((r) => r.id);
+      let enriched: any[] = [];
+      if (orderedIds.length > 0) {
+        const hydrated = await prisma.inventoryMovement.findMany({
+          where: { id: { in: orderedIds } },
+          include: {
+            product: {
+              select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
+            },
+            supplier: { select: { id: true, name: true } },
+            user: { select: { id: true, name: true, username: true } },
+          },
+        });
+        const byId = new Map(hydrated.map((h) => [h.id, h]));
+        const ordered = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+        enriched = await this.enrichMovementsWithVoidMetadata(tenantId, ordered);
+      }
+
+      return {
+        items: enriched,
+        batches: [],
+        meta: {
+          view: "detailed" as const,
+          total,
+          page,
+          pageSize,
+          totalPages,
+          voidedCount,
+          totalAmount,
+        },
+      };
+    }
+
+    // Vista agrupada por lotes: paginación real por lote en SQL
+    const batchKeyExpr = Prisma.sql`CASE WHEN m.reference_id LIKE 'LOTE-%' THEN m.reference_id ELSE CONCAT('SINGLE-', m.id) END`;
+
+    const [batchAggRow] = await prisma.$queryRaw<
+      Array<{ total: bigint | number; totalAmount: any }>
+    >(Prisma.sql`
+      SELECT
+        COUNT(DISTINCT ${batchKeyExpr}) AS total,
+        COALESCE(SUM(m.total_amount), 0) AS totalAmount
+      FROM inventory_movements m
+      LEFT JOIN products p ON p.id = m.product_id
+      WHERE ${whereClause}
+    `);
+
+    const total = Number(batchAggRow?.total || 0);
+    const totalAmount = round4(Number(batchAggRow?.totalAmount || 0));
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * pageSize;
+
+    const batchKeyRows = await prisma.$queryRaw<
+      Array<{ batchKey: string; latestAt: Date | string }>
+    >(Prisma.sql`
+      SELECT
+        ${batchKeyExpr} AS batchKey,
+        MAX(m.created_at) AS latestAt
+      FROM inventory_movements m
+      LEFT JOIN products p ON p.id = m.product_id
+      WHERE ${whereClause}
+      GROUP BY batchKey
+      ORDER BY latestAt DESC, batchKey DESC
+      LIMIT ${pageSize} OFFSET ${offset}
+    `);
+
+    const pageBatchKeys = batchKeyRows.map((r) => r.batchKey);
+    if (pageBatchKeys.length === 0) {
+      return {
+        items: [],
+        batches: [],
+        meta: {
+          view: "batches" as const,
+          total,
+          page,
+          pageSize,
+          totalPages,
+          voidedCount,
+          totalAmount,
+        },
+      };
+    }
+
+    const batchMemberIdRows = await prisma.$queryRaw<Array<{ id: string; batchKey: string }>>(
+      Prisma.sql`
+        SELECT
+          m.id,
+          ${batchKeyExpr} AS batchKey
+        FROM inventory_movements m
+        LEFT JOIN products p ON p.id = m.product_id
+        WHERE ${whereClause}
+          AND (${batchKeyExpr}) IN (${Prisma.join(pageBatchKeys)})
+        ORDER BY m.created_at DESC, m.id DESC
+      `
+    );
+
+    const memberIds = batchMemberIdRows.map((r) => r.id);
+    const hydratedMembers = await prisma.inventoryMovement.findMany({
+      where: { id: { in: memberIds } },
+      include: {
+        product: {
+          select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
+        },
+        supplier: { select: { id: true, name: true } },
+        user: { select: { id: true, name: true, username: true } },
+      },
+    });
+    const hydratedById = new Map(hydratedMembers.map((h) => [h.id, h]));
+    const orderedMembers = memberIds.map((id) => hydratedById.get(id)).filter(Boolean);
+    const enrichedMembers = await this.enrichMovementsWithVoidMetadata(tenantId, orderedMembers);
+    const enrichedById = new Map(enrichedMembers.map((m) => [m.id, m]));
+
+    const groupedMap = new Map<string, any>();
+    for (const key of pageBatchKeys) {
+      groupedMap.set(key, null);
+    }
+
+    for (const row of batchMemberIdRows) {
+      const m = enrichedById.get(row.id);
+      if (!m) continue;
+      const rawRef = m.referenceId?.trim() || "";
+      const isBatchRef = rawRef.startsWith("LOTE-");
+      const parts = rawRef.split("|").map((s: string) => s.trim());
+      const batchCode = isBatchRef ? parts[0] : `MOV-${m.id.substring(0, 6).toUpperCase()}`;
+      const externalRef =
+        parts.length > 1 ? parts.slice(1).join(" | ") : !isBatchRef && rawRef ? rawRef : null;
+
+      const existing = groupedMap.get(row.batchKey);
+      if (existing) {
+        existing.items.push(m);
+        existing.totalAmount = round4(existing.totalAmount + (Number(m.totalAmount) || 0));
+      } else {
+        groupedMap.set(row.batchKey, {
+          batchKey: row.batchKey,
+          isBatch: isBatchRef,
+          batchCode,
+          externalRef,
+          movementType: m.movementType,
+          supplierName: m.supplierNameSnapshot || m.supplier?.name || null,
+          createdAt: m.createdAt,
+          userName: m.user?.name || m.user?.username || m.username || null,
+          totalAmount: round4(Number(m.totalAmount) || 0),
+          items: [m],
+        });
+      }
+    }
+
+    const batches = pageBatchKeys.map((k) => groupedMap.get(k)).filter(Boolean);
+
+    return {
+      items: enrichedMembers,
+      batches,
+      meta: {
+        view: "batches" as const,
+        total,
+        page,
+        pageSize,
+        totalPages,
+        voidedCount,
+        totalAmount,
+      },
+    };
+  }
+
+  /**
+   * Conteo rápido total de movimientos activos (para Dashboard sin límite de 250).
+   */
+  static async countKardexMovements(tenantId: string): Promise<number> {
+    const [row] = await prisma.$queryRaw<Array<{ cnt: bigint | number }>>(Prisma.sql`
+      SELECT COUNT(*) AS cnt
+      FROM inventory_movements m
+      WHERE m.tenant_id = ${tenantId}
+        AND (m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')
+        AND (m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')
+    `);
+    return Number(row?.cnt || 0);
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -1031,13 +1453,21 @@ export class InventoryService {
   private static resolveMovementDateTime(movementDate?: string): Date {
     const now = new Date();
     if (!movementDate) return now;
-    const parts = String(movementDate).split("T");
-    const raw = parts[0];
-    if (!raw) return now;
-    const [y, m, d] = raw.split("-").map(Number);
+    const rawStr = String(movementDate).trim();
+    if (!rawStr) return now;
+
+    // Si el frontend envía un timestamp ISO completo con hora/zona (ej. 2026-11-26T21:10:00.000Z),
+    // respetamos exactamente ese instante sin mezclar fecha local con hora UTC del servidor.
+    if (rawStr.includes("T")) {
+      const parsed = new Date(rawStr);
+      if (!isNaN(parsed.getTime())) return parsed;
+    }
+
+    // Si solo viene "YYYY-MM-DD", usar mediodía UTC (12:00:00Z) evita corrimientos de día
+    // entre servidores UTC y restaurantes en América (UTC-8 a UTC-3).
+    const [y, m, d] = rawStr.split("-").map(Number);
     if (!y || !m || !d) return now;
-    // Conserva la hora, minutos y segundos exactos del registro actual
-    return new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+    return new Date(Date.UTC(y, m - 1, d, 12, 0, 0, 0));
   }
 
   private static buildBatchCode(prefix: "ENT" | "SAL"): string {
@@ -1046,7 +1476,8 @@ export class InventoryService {
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
       now.getHours()
     )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    return `LOTE-${prefix}-${stamp}`;
+    const suffix = crypto.randomBytes(2).toString("hex").toUpperCase();
+    return `LOTE-${prefix}-${stamp}-${suffix}`;
   }
 
   /**
@@ -1091,6 +1522,13 @@ export class InventoryService {
       : batchCode;
 
     return await prisma.$transaction(async (tx) => {
+      // Bloqueo pesimista ordenado por productId para prevenir race conditions y deadlocks
+      await this.lockProductRows(
+        tx,
+        dto.tenantId,
+        dto.items.map((it) => it.productId)
+      );
+
       let supplier: any = null;
       if (dto.supplierId) {
         supplier = await tx.supplier.findFirst({
@@ -1107,16 +1545,16 @@ export class InventoryService {
 
       for (const item of dto.items) {
         const product = await tx.product.findFirst({
-          where: { id: item.productId, tenantId: dto.tenantId },
+          where: { id: item.productId, tenantId: dto.tenantId, isActive: true },
         });
         if (!product) {
-          throw new Error(`Producto no encontrado (${item.productId})`);
+          throw new Error(`Producto no encontrado o inactivo (${item.productId})`);
         }
 
         const {
           totalUnits: boughtUnits,
-          totalMoney: totalCost,
-          unitCost,
+          totalMoney: rawTotalCost,
+          unitCost: rawUnitCost,
           packageInfoStr,
         } = calculatePurchaseValuation({
           package: item.package,
@@ -1131,21 +1569,33 @@ export class InventoryService {
         const prevStock = Number(product.currentStock);
         const prevCost = Number(product.costPrice);
 
+        const { effectiveUnitCost, effectiveTotalMoney } = resolvePositiveEntryValuation({
+          movementType: movType,
+          boughtUnits,
+          unitCost: rawUnitCost,
+          totalMoney: rawTotalCost,
+          previousCostPrice: prevCost,
+        });
+
         const { newStock, newWeightedCost } = calculateWeightedAverageCostDomain({
           previousStock: prevStock,
           previousCostPrice: prevCost,
           boughtUnits,
-          totalPurchaseCost: totalCost,
-          purchaseUnitCost: unitCost > 0 ? unitCost : prevCost,
+          totalPurchaseCost: effectiveTotalMoney,
+          purchaseUnitCost: effectiveUnitCost,
         });
 
         const updateData: any = {
           currentStock: new Prisma.Decimal(newStock),
           costPrice: new Prisma.Decimal(newWeightedCost),
-          lastPurchaseCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
         };
-        if (product.salePriceFollowsCost && unitCost > 0) {
-          updateData.salePrice = new Prisma.Decimal(unitCost);
+        if (movType === "COMPRA") {
+          updateData.lastPurchaseCost = new Prisma.Decimal(
+            effectiveUnitCost > 0 ? effectiveUnitCost : prevCost
+          );
+          if (product.salePriceFollowsCost && effectiveUnitCost > 0) {
+            updateData.salePrice = new Prisma.Decimal(effectiveUnitCost);
+          }
         }
 
         await tx.product.update({
@@ -1185,7 +1635,7 @@ export class InventoryService {
               productId_supplierId: { productId: product.id, supplierId: supplier.id },
             },
             update: {
-              lastUnitCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
+              lastUnitCost: new Prisma.Decimal(effectiveUnitCost > 0 ? effectiveUnitCost : prevCost),
               ...(item.package?.packageName
                 ? { packageDescription: item.package.packageName.trim() }
                 : {}),
@@ -1194,7 +1644,7 @@ export class InventoryService {
               productId: product.id,
               supplierId: supplier.id,
               isPrimary: false,
-              lastUnitCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
+              lastUnitCost: new Prisma.Decimal(effectiveUnitCost > 0 ? effectiveUnitCost : prevCost),
               packageDescription: item.package?.packageName?.trim() || null,
             },
           });
@@ -1207,8 +1657,8 @@ export class InventoryService {
             movementType: movType,
             quantityChanged: new Prisma.Decimal(boughtUnits),
             stockAfter: new Prisma.Decimal(newStock),
-            unitCost: new Prisma.Decimal(unitCost > 0 ? unitCost : prevCost),
-            totalAmount: new Prisma.Decimal(totalCost),
+            unitCost: new Prisma.Decimal(effectiveUnitCost),
+            totalAmount: new Prisma.Decimal(effectiveTotalMoney),
             packageInfo: packageInfoStr,
             packageName: item.package?.packageName,
             unitsPerPackage: item.package ? new Prisma.Decimal(item.package.unitsCount) : null,
@@ -1298,18 +1748,25 @@ export class InventoryService {
       : batchCode;
 
     return await prisma.$transaction(async (tx) => {
+      // Bloqueo pesimista ordenado por productId para prevenir Lost Updates en salidas simultáneas
+      await this.lockProductRows(
+        tx,
+        dto.tenantId,
+        dto.items.map((it) => it.productId)
+      );
+
       const createdMovements: any[] = [];
 
       for (const item of dto.items) {
         const product = await tx.product.findFirst({
-          where: { id: item.productId, tenantId: dto.tenantId },
+          where: { id: item.productId, tenantId: dto.tenantId, isActive: true },
         });
         if (!product) {
-          throw new Error(`Producto no encontrado (${item.productId})`);
+          throw new Error(`Producto no encontrado o inactivo (${item.productId})`);
         }
 
         const qty = Number(item.quantity);
-        if (!qty || qty <= 0) {
+        if (!Number.isFinite(qty) || qty <= 0) {
           throw new Error(`La cantidad a retirar de "${product.name}" debe ser mayor a 0.`);
         }
 
@@ -1326,8 +1783,11 @@ export class InventoryService {
         const effectiveUnitPrice = isSale
           ? Number(item.unitPrice ?? product.salePrice ?? unitCost)
           : unitCost;
-        const effectiveTotalAmount = isSale ? qty * effectiveUnitPrice : totalAmount;
-        const effectiveGrossProfit = isSale ? (effectiveUnitPrice - unitCost) * qty : 0;
+        if (!Number.isFinite(effectiveUnitPrice) || effectiveUnitPrice < 0) {
+          throw new Error(`El precio unitario de venta para "${product.name}" no puede ser negativo.`);
+        }
+        const effectiveTotalAmount = isSale ? round4(qty * effectiveUnitPrice) : totalAmount;
+        const effectiveGrossProfit = isSale ? round4((effectiveUnitPrice - unitCost) * qty) : 0;
 
         await tx.product.update({
           where: { id: product.id },
@@ -1398,6 +1858,18 @@ export class InventoryService {
     const cleanReason = dto.reason?.trim() || "Corrección de error de registro";
 
     return await prisma.$transaction(async (tx) => {
+      const targetMeta = await tx.inventoryMovement.findFirst({
+        where: { id: movementId, tenantId },
+        select: { id: true, productId: true },
+      });
+
+      if (!targetMeta) {
+        throw new Error("Movimiento de Kardex no encontrado");
+      }
+
+      // Bloquear fila del producto antes de re-leer estado actual y revertir stock/CPP
+      await this.lockProductRows(tx, tenantId, [targetMeta.productId]);
+
       const target = await tx.inventoryMovement.findFirst({
         where: { id: movementId, tenantId },
         include: { product: true },
