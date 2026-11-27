@@ -1638,7 +1638,8 @@ export class InventoryService {
         });
       }
 
-      // Calcular reparto equitativo del descuento total (solo en COMPRA; NO altera CPP ni unitCost)
+      // Calcular reparto equitativo del descuento total (solo en COMPRA; se refleja en el CPP neto del inventario,
+      // manteniendo precios de lista/empaque/proveedor en bruto para futuras compras)
       const requestedBatchDiscount =
         movType === "COMPRA" ? round4(Number(dto.totalDiscount ?? 0)) : 0;
       const itemDiscounts = distributeBatchDiscount(
@@ -1646,7 +1647,7 @@ export class InventoryService {
         requestedBatchDiscount
       );
 
-      // Fase 2: persistir actualización de stock/CPP (a costo bruto) y movimientos con descuento prorrateado
+      // Fase 2: persistir actualización de stock/CPP (a costo neto tras descuento) y movimientos con trazabilidad bruto/descuento
       for (let idx = 0; idx < preparedItems.length; idx++) {
         const {
           item,
@@ -1659,13 +1660,19 @@ export class InventoryService {
           effectiveTotalMoney,
         } = preparedItems[idx]!;
         const lineDiscount = itemDiscounts[idx] ?? 0;
+        const netTotalForCpp =
+          movType === "COMPRA"
+            ? round4(Math.max(0, effectiveTotalMoney - lineDiscount))
+            : effectiveTotalMoney;
+        const netUnitCostForCpp =
+          boughtUnits > 0 ? round4(netTotalForCpp / boughtUnits) : effectiveUnitCost;
 
         const { newStock, newWeightedCost } = calculateWeightedAverageCostDomain({
           previousStock: prevStock,
           previousCostPrice: prevCost,
           boughtUnits,
-          totalPurchaseCost: effectiveTotalMoney,
-          purchaseUnitCost: effectiveUnitCost,
+          totalPurchaseCost: netTotalForCpp,
+          purchaseUnitCost: netUnitCostForCpp,
         });
 
         const updateData: any = {
@@ -1991,13 +1998,18 @@ export class InventoryService {
         return !isVoided && !isCounter;
       }).length;
 
+      const targetEffectiveTotalForCpp =
+        target.movementType === "COMPRA"
+          ? round4(Math.max(0, Number(target.totalAmount || 0) - Number(target.discountAmount || 0)))
+          : Number(target.totalAmount || 0);
+
       const { reversalQuantity, restoredStock, restoredCostPrice } =
         validateMovementReversalDomain({
           movementType: target.movementType,
           quantityChanged: Number(target.quantityChanged),
           stockAfter: Number(target.stockAfter),
           unitCost: Number(target.unitCost),
-          totalAmount: Number(target.totalAmount || 0),
+          totalAmount: targetEffectiveTotalForCpp,
           notes: target.notes,
           referenceId: target.referenceId,
           hasSubsequentMovements: subsequentCount > 0,
@@ -2037,7 +2049,15 @@ export class InventoryService {
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: 25,
-          select: { id: true, unitCost: true, notes: true, referenceId: true },
+          select: {
+            id: true,
+            unitCost: true,
+            totalAmount: true,
+            discountAmount: true,
+            quantityChanged: true,
+            notes: true,
+            referenceId: true,
+          },
         });
         const prevActivePurchase = previousPurchases.find((m) => {
           const isVoided = Boolean(m.notes && m.notes.includes("[ANULADO]"));
@@ -2045,12 +2065,26 @@ export class InventoryService {
           return !isVoided && !isCounter;
         });
 
+        const prevPurchaseNetUnitCost = prevActivePurchase
+          ? (() => {
+              const q = Number(prevActivePurchase.quantityChanged || 0);
+              const netAmt = round4(
+                Math.max(
+                  0,
+                  Number(prevActivePurchase.totalAmount || 0) -
+                    Number(prevActivePurchase.discountAmount || 0)
+                )
+              );
+              return q > 0 ? round4(netAmt / q) : round4(Number(prevActivePurchase.unitCost));
+            })()
+          : 0;
+
         if (restoredStock === 0) {
           // Si al anular la única compra/entrada el stock vuelve a 0, no dejar el precio erróneo congelado
-          finalRestoredCostPrice = prevActivePurchase
-            ? round4(Number(prevActivePurchase.unitCost))
-            : 0;
-          productUpdateData.lastPurchaseCost = new Prisma.Decimal(finalRestoredCostPrice);
+          finalRestoredCostPrice = prevActivePurchase ? prevPurchaseNetUnitCost : 0;
+          productUpdateData.lastPurchaseCost = new Prisma.Decimal(
+            prevActivePurchase ? round4(Number(prevActivePurchase.unitCost)) : 0
+          );
         } else if (target.movementType === "COMPRA") {
           productUpdateData.lastPurchaseCost = new Prisma.Decimal(
             prevActivePurchase ? round4(Number(prevActivePurchase.unitCost)) : finalRestoredCostPrice

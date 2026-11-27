@@ -140,5 +140,33 @@ describe("Módulo Movimientos de Inventario: Reglas de Dominio y Casos Límite",
     assert.throws(() => distributeBatchDiscount([100, 200], -10), /no puede ser negativo/);
     assert.throws(() => distributeBatchDiscount([100, 200], 301), /no puede superar/);
   });
+
+  it("Aplica el descuento al CPP neto y lo revierte exactamente al anular la compra", () => {
+    // Stock previo: 10 u @ $100 ($1,000) + Compra: 10 u @ $100 ($1,000) con $100 de descuento ($900 netos -> $90/u)
+    // Total: 20 u, valor $1,900 -> CPP neto exacto = $95.0000
+    const afterDiscountedPurchase = calculateWeightedAverageCostDomain({
+      previousStock: 10,
+      previousCostPrice: 100,
+      boughtUnits: 10,
+      totalPurchaseCost: 900,
+      purchaseUnitCost: 90,
+    });
+    assert.equal(afterDiscountedPurchase.newStock, 20);
+    assert.equal(afterDiscountedPurchase.newWeightedCost, 95);
+
+    // Al anular esa compra con su monto neto ($900), el CPP regresa exactamente a $100.0000
+    const reversed = validateMovementReversalDomain({
+      movementType: "COMPRA",
+      quantityChanged: 10,
+      stockAfter: 20,
+      unitCost: 100,
+      totalAmount: 900,
+      hasSubsequentMovements: false,
+      currentProductStock: 20,
+      currentProductCostPrice: afterDiscountedPurchase.newWeightedCost,
+    });
+    assert.equal(reversed.restoredStock, 10);
+    assert.equal(reversed.restoredCostPrice, 100);
+  });
 });
 
