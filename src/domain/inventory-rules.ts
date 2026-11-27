@@ -240,3 +240,92 @@ export function validateMovementReversalDomain(params: {
     restoredCostPrice,
   };
 }
+
+/**
+ * Regla de Dominio: Reparte un descuento total de lote equitativamente entre los N productos
+ * del lote respetando precisión de 4 decimales (DECIMAL(16,4)).
+ * - Caso límite: si algún producto tiene subtotal menor a su cuota equitativa, se topa a su
+ *   subtotal (nunca queda negativo) y el sobrante se redistribuye equitativamente entre los demás.
+ * - Ajusta el residuo de redondeo (ej. 0.0001) en el último producto elegible para garantizar
+ *   que la suma de descuentos por producto sea exactamente igual a `totalDiscount`.
+ */
+export function distributeBatchDiscount(
+  grossAmounts: number[],
+  totalDiscount: number
+): number[] {
+  const count = grossAmounts.length;
+  if (count === 0) return [];
+
+  const safeDiscount = round4(Number(totalDiscount ?? 0));
+  if (!Number.isFinite(safeDiscount) || safeDiscount < 0) {
+    throw new Error("El descuento total del lote no puede ser negativo.");
+  }
+  if (safeDiscount === 0) {
+    return grossAmounts.map(() => 0);
+  }
+
+  const caps = grossAmounts.map((g) => Math.max(0, round4(Number(g) || 0)));
+  const totalGross = round4(caps.reduce((acc, v) => acc + v, 0));
+
+  if (safeDiscount > totalGross) {
+    throw new Error(
+      `El descuento total ($${safeDiscount}) no puede superar el subtotal bruto del lote ($${totalGross}).`
+    );
+  }
+
+  const assigned = caps.map(() => 0);
+  let remainingDiscount = safeDiscount;
+  const activeIndices = new Set<number>(
+    caps.map((cap, idx) => (cap > 0 ? idx : -1)).filter((idx) => idx >= 0)
+  );
+
+  // Fase 1: topar ítems cuyo subtotal restante no alcanza a cubrir la cuota equitativa
+  while (remainingDiscount > 0.00001 && activeIndices.size > 0) {
+    const share = remainingDiscount / activeIndices.size;
+    let cappedAny = false;
+
+    for (const idx of Array.from(activeIndices)) {
+      const available = round4(caps[idx]! - assigned[idx]!);
+      if (available <= share + 1e-9) {
+        assigned[idx] = caps[idx]!;
+        remainingDiscount = round4(remainingDiscount - available);
+        activeIndices.delete(idx);
+        cappedAny = true;
+      }
+    }
+
+    if (!cappedAny) break;
+  }
+
+  // Fase 2: reparto equitativo exacto entre los ítems restantes + ajuste de residuo en el último
+  if (remainingDiscount > 0.00001 && activeIndices.size > 0) {
+    const ordered = Array.from(activeIndices);
+    const baseShare = Math.floor((remainingDiscount / ordered.length) * 10000) / 10000;
+    let distributedNow = 0;
+
+    for (let i = 0; i < ordered.length; i++) {
+      const idx = ordered[i]!;
+      const isLast = i === ordered.length - 1;
+      const available = round4(caps[idx]! - assigned[idx]!);
+      const add = isLast
+        ? Math.min(available, round4(remainingDiscount - distributedNow))
+        : Math.min(available, round4(baseShare));
+      assigned[idx] = round4(assigned[idx]! + add);
+      distributedNow = round4(distributedNow + add);
+    }
+
+    // Si por algún tope exacto quedara algún 0.0001 sin asignar, repartirlo al primer ítem con holgura
+    let leftover = round4(remainingDiscount - distributedNow);
+    for (const idx of ordered) {
+      if (leftover <= 0.00001) break;
+      const available = round4(caps[idx]! - assigned[idx]!);
+      if (available > 0) {
+        const extra = Math.min(available, leftover);
+        assigned[idx] = round4(assigned[idx]! + extra);
+        leftover = round4(leftover - extra);
+      }
+    }
+  }
+
+  return assigned;
+}

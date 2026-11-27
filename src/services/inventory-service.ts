@@ -8,6 +8,7 @@ import {
   calculateConsumptionValuationDomain,
   validateMovementReversalDomain,
   resolvePositiveEntryValuation,
+  distributeBatchDiscount,
   round4,
 } from "../domain/inventory-rules";
 
@@ -1123,11 +1124,12 @@ export class InventoryService {
 
     if (view === "detailed") {
       const [aggRow] = await prisma.$queryRaw<
-        Array<{ total: bigint | number; totalAmount: any }>
+        Array<{ total: bigint | number; totalAmount: any; totalDiscount: any }>
       >(Prisma.sql`
         SELECT
           COUNT(*) AS total,
-          COALESCE(SUM(m.total_amount), 0) AS totalAmount
+          COALESCE(SUM(m.total_amount), 0) AS totalAmount,
+          COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
         WHERE ${whereClause}
@@ -1135,6 +1137,7 @@ export class InventoryService {
 
       const total = Number(aggRow?.total || 0);
       const totalAmount = round4(Number(aggRow?.totalAmount || 0));
+      const totalDiscount = round4(Number(aggRow?.totalDiscount || 0));
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const page = Math.min(requestedPage, totalPages);
       const offset = (page - 1) * pageSize;
@@ -1177,6 +1180,7 @@ export class InventoryService {
           totalPages,
           voidedCount,
           totalAmount,
+          totalDiscount,
         },
       };
     }
@@ -1185,11 +1189,12 @@ export class InventoryService {
     const batchKeyExpr = Prisma.sql`CASE WHEN m.reference_id LIKE 'LOTE-%' THEN m.reference_id ELSE CONCAT('SINGLE-', m.id) END`;
 
     const [batchAggRow] = await prisma.$queryRaw<
-      Array<{ total: bigint | number; totalAmount: any }>
+      Array<{ total: bigint | number; totalAmount: any; totalDiscount: any }>
     >(Prisma.sql`
       SELECT
         COUNT(DISTINCT ${batchKeyExpr}) AS total,
-        COALESCE(SUM(m.total_amount), 0) AS totalAmount
+        COALESCE(SUM(m.total_amount), 0) AS totalAmount,
+        COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount
       FROM inventory_movements m
       LEFT JOIN products p ON p.id = m.product_id
       WHERE ${whereClause}
@@ -1197,6 +1202,7 @@ export class InventoryService {
 
     const total = Number(batchAggRow?.total || 0);
     const totalAmount = round4(Number(batchAggRow?.totalAmount || 0));
+    const totalDiscount = round4(Number(batchAggRow?.totalDiscount || 0));
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(requestedPage, totalPages);
     const offset = (page - 1) * pageSize;
@@ -1228,6 +1234,7 @@ export class InventoryService {
           totalPages,
           voidedCount,
           totalAmount,
+          totalDiscount,
         },
       };
     }
@@ -1277,10 +1284,18 @@ export class InventoryService {
         parts.length > 1 ? parts.slice(1).join(" | ") : !isBatchRef && rawRef ? rawRef : null;
 
       const existing = groupedMap.get(row.batchKey);
+      const itemDiscount = round4(Number(m.discountAmount) || 0);
+      const itemBatchDiscount = round4(Number(m.batchDiscountTotal) || 0);
       if (existing) {
         existing.items.push(m);
         existing.totalAmount = round4(existing.totalAmount + (Number(m.totalAmount) || 0));
+        existing.totalDiscount = round4(existing.totalDiscount + itemDiscount);
+        existing.netAmount = round4(existing.totalAmount - existing.totalDiscount);
+        if (itemBatchDiscount > existing.batchDiscountTotal) {
+          existing.batchDiscountTotal = itemBatchDiscount;
+        }
       } else {
+        const gross = round4(Number(m.totalAmount) || 0);
         groupedMap.set(row.batchKey, {
           batchKey: row.batchKey,
           isBatch: isBatchRef,
@@ -1290,7 +1305,10 @@ export class InventoryService {
           supplierName: m.supplierNameSnapshot || m.supplier?.name || null,
           createdAt: m.createdAt,
           userName: m.user?.name || m.user?.username || m.username || null,
-          totalAmount: round4(Number(m.totalAmount) || 0),
+          totalAmount: gross,
+          totalDiscount: itemDiscount,
+          batchDiscountTotal: itemBatchDiscount,
+          netAmount: round4(gross - itemDiscount),
           items: [m],
         });
       }
@@ -1309,6 +1327,7 @@ export class InventoryService {
         totalPages,
         voidedCount,
         totalAmount,
+        totalDiscount,
       },
     };
   }
@@ -1508,6 +1527,7 @@ export class InventoryService {
     movementDate?: string;
     referenceCode?: string;
     notes?: string;
+    totalDiscount?: number;
     items: Array<{
       productId: string;
       package?: PackageInput;
@@ -1560,6 +1580,18 @@ export class InventoryService {
 
       const createdMovements: any[] = [];
 
+      // Fase 1: cargar y valorar todos los ítems antes de aplicar el reparto de descuento del lote
+      const preparedItems: Array<{
+        item: (typeof dto.items)[number];
+        product: any;
+        boughtUnits: number;
+        packageInfoStr: string;
+        prevStock: number;
+        prevCost: number;
+        effectiveUnitCost: number;
+        effectiveTotalMoney: number;
+      }> = [];
+
       for (const item of dto.items) {
         const product = await tx.product.findFirst({
           where: { id: item.productId, tenantId: dto.tenantId, isActive: true },
@@ -1593,6 +1625,40 @@ export class InventoryService {
           totalMoney: rawTotalCost,
           previousCostPrice: prevCost,
         });
+
+        preparedItems.push({
+          item,
+          product,
+          boughtUnits,
+          packageInfoStr,
+          prevStock,
+          prevCost,
+          effectiveUnitCost,
+          effectiveTotalMoney,
+        });
+      }
+
+      // Calcular reparto equitativo del descuento total (solo en COMPRA; NO altera CPP ni unitCost)
+      const requestedBatchDiscount =
+        movType === "COMPRA" ? round4(Number(dto.totalDiscount ?? 0)) : 0;
+      const itemDiscounts = distributeBatchDiscount(
+        preparedItems.map((p) => p.effectiveTotalMoney),
+        requestedBatchDiscount
+      );
+
+      // Fase 2: persistir actualización de stock/CPP (a costo bruto) y movimientos con descuento prorrateado
+      for (let idx = 0; idx < preparedItems.length; idx++) {
+        const {
+          item,
+          product,
+          boughtUnits,
+          packageInfoStr,
+          prevStock,
+          prevCost,
+          effectiveUnitCost,
+          effectiveTotalMoney,
+        } = preparedItems[idx]!;
+        const lineDiscount = itemDiscounts[idx] ?? 0;
 
         const { newStock, newWeightedCost } = calculateWeightedAverageCostDomain({
           previousStock: prevStock,
@@ -1685,6 +1751,8 @@ export class InventoryService {
             stockAfter: new Prisma.Decimal(newStock),
             unitCost: new Prisma.Decimal(effectiveUnitCost),
             totalAmount: new Prisma.Decimal(effectiveTotalMoney),
+            discountAmount: new Prisma.Decimal(lineDiscount),
+            batchDiscountTotal: new Prisma.Decimal(requestedBatchDiscount),
             packageInfo: packageInfoStr,
             packageName: item.package?.packageName,
             unitsPerPackage: item.package ? new Prisma.Decimal(item.package.unitsCount) : null,
@@ -2011,6 +2079,8 @@ export class InventoryService {
           stockAfter: new Prisma.Decimal(restoredStock),
           unitCost: new Prisma.Decimal(Number(target.unitCost)),
           totalAmount: new Prisma.Decimal(Number(target.totalAmount || 0)),
+          discountAmount: new Prisma.Decimal(Number(target.discountAmount || 0)),
+          batchDiscountTotal: new Prisma.Decimal(Number(target.batchDiscountTotal || 0)),
           grossProfit: new Prisma.Decimal(0),
           supplierId: target.supplierId,
           supplierNameSnapshot: target.supplierNameSnapshot,

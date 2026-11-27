@@ -6,6 +6,7 @@ import {
   calculateWeightedAverageCostDomain,
   calculateConsumptionValuationDomain,
   validateMovementReversalDomain,
+  distributeBatchDiscount,
   round4,
 } from "../src/domain/inventory-rules";
 
@@ -111,6 +112,33 @@ describe("Módulo Movimientos de Inventario: Reglas de Dominio y Casos Límite",
     }
     assert.equal(stock, 0);
     assert.equal(round4(0.1 + 0.2), 0.3);
+  });
+
+  it("Reparte descuento total de lote equitativamente a 4 decimales (caso SAMS 122.65/20 y ajuste de residuo 100/3)", () => {
+    // Caso real SAMS: 20 productos, descuento total $122.6500 -> $6.1325 exacto c/u
+    const samsGross = Array.from({ length: 20 }, () => 250);
+    const samsDiscounts = distributeBatchDiscount(samsGross, 122.65);
+    assert.equal(samsDiscounts.length, 20);
+    assert.ok(samsDiscounts.every((d) => d === 6.1325));
+    assert.equal(
+      round4(samsDiscounts.reduce((acc, d) => acc + d, 0)),
+      122.65
+    );
+
+    // División periódica: $100 entre 3 productos -> 33.3333 + 33.3333 + 33.3334 = 100.0000
+    const threeWay = distributeBatchDiscount([500, 500, 500], 100);
+    assert.deepEqual(threeWay, [33.3333, 33.3333, 33.3334]);
+    assert.equal(round4(threeWay.reduce((a, b) => a + b, 0)), 100);
+
+    // Caso límite: un producto cuesta menos que su cuota equitativa -> se topa en su subtotal y se redistribuye el resto
+    // Cuota inicial = 120 / 3 = 40; ítem 0 cuesta $10 -> se topa en $10; quedan $110 entre 2 -> $55 c/u
+    const capped = distributeBatchDiscount([10, 200, 300], 120);
+    assert.deepEqual(capped, [10, 55, 55]);
+    assert.equal(round4(capped.reduce((a, b) => a + b, 0)), 120);
+
+    // Rechaza descuento negativo o mayor al bruto del lote
+    assert.throws(() => distributeBatchDiscount([100, 200], -10), /no puede ser negativo/);
+    assert.throws(() => distributeBatchDiscount([100, 200], 301), /no puede superar/);
   });
 });
 

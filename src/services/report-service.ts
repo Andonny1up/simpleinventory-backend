@@ -456,6 +456,7 @@ export class ReportService {
           isPositive: number;
           cnt: bigint | number;
           totalAmt: any;
+          totalDiscount: any;
           totalProfit: any;
         }>
       >(Prisma.sql`
@@ -464,6 +465,7 @@ export class ReportService {
           CASE WHEN m.quantity_changed >= 0 THEN 1 ELSE 0 END AS isPositive,
           COUNT(*) AS cnt,
           COALESCE(SUM(ABS(m.total_amount)), 0) AS totalAmt,
+          COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount,
           COALESCE(SUM(COALESCE(m.gross_profit, 0)), 0) AS totalProfit
         FROM inventory_movements m
         WHERE ${periodWhere}
@@ -472,11 +474,18 @@ export class ReportService {
 
       // B) Compras agrupadas por proveedor
       prisma.$queryRaw<
-        Array<{ supplierName: string; totalAmt: any; totalUnits: any; cnt: bigint | number }>
+        Array<{
+          supplierName: string;
+          totalAmt: any;
+          totalDiscount: any;
+          totalUnits: any;
+          cnt: bigint | number;
+        }>
       >(Prisma.sql`
         SELECT
           COALESCE(NULLIF(TRIM(m.supplier_name_snapshot), ''), 'Compra Directa / Sin Proveedor') AS supplierName,
           COALESCE(SUM(ABS(m.total_amount)), 0) AS totalAmt,
+          COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount,
           COALESCE(SUM(ABS(m.quantity_changed)), 0) AS totalUnits,
           COUNT(*) AS cnt
         FROM inventory_movements m
@@ -652,6 +661,7 @@ export class ReportService {
 
     // Ensamblar movementsReport exactamente compatible con el frontend
     let totalPurchasesAmount = 0;
+    let totalPurchasesDiscount = 0;
     let totalConsumptionAmount = 0;
     let totalWasteAmount = 0;
     let totalSalesAmount = 0;
@@ -670,11 +680,13 @@ export class ReportService {
     for (const row of typeTotalsRows) {
       const cnt = Number(row.cnt || 0);
       const amt = round4(Number(row.totalAmt || 0));
+      const disc = round4(Number(row.totalDiscount || 0));
       const profit = round4(Number(row.totalProfit || 0));
       activeMovementsCount += cnt;
 
       if (row.movementType === "COMPRA") {
         totalPurchasesAmount = round4(totalPurchasesAmount + amt);
+        totalPurchasesDiscount = round4(totalPurchasesDiscount + disc);
         purchasesCount += cnt;
       } else if (row.movementType === "CONSUMO") {
         totalConsumptionAmount = round4(totalConsumptionAmount + amt);
@@ -697,6 +709,8 @@ export class ReportService {
       }
     }
 
+    const totalPurchasesNetAmount = round4(Math.max(0, totalPurchasesAmount - totalPurchasesDiscount));
+
     const totalExitsValue = round4(
       totalConsumptionAmount + totalWasteAmount + totalSalesAmount + totalNegativeAdjustmentsAmount
     );
@@ -708,6 +722,7 @@ export class ReportService {
 
     const supplierPurchaseSlices: ChartSliceDTO[] = supplierPurchaseRows.map((s, idx) => {
       const value = round4(Number(s.totalAmt || 0));
+      const disc = round4(Number(s.totalDiscount || 0));
       const units = round4(Number(s.totalUnits || 0));
       const count = Number(s.cnt || 0);
       return {
@@ -718,7 +733,10 @@ export class ReportService {
         percentage:
           totalPurchasesAmount > 0 ? Number(((value / totalPurchasesAmount) * 100).toFixed(1)) : 0,
         color: getChartColor(idx),
-        sublabel: `${count} compra(s) • ${units} unid.`,
+        sublabel:
+          disc > 0
+            ? `${count} compra(s) • ${units} unid. • Desc: -$${disc.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
+            : `${count} compra(s) • ${units} unid.`,
       };
     });
 
@@ -877,6 +895,8 @@ export class ReportService {
       movementsReport: {
         activeMovementsCount,
         totalPurchasesAmount,
+        totalPurchasesDiscount,
+        totalPurchasesNetAmount,
         totalConsumptionAmount,
         totalWasteAmount,
         totalSalesAmount,
