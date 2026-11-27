@@ -10,6 +10,8 @@ export interface ChartSliceDTO {
   color: string;
   count: number;
   sublabel?: string;
+  grossValue?: number;
+  discountAmount?: number;
 }
 
 const CHART_PALETTE = [
@@ -578,6 +580,7 @@ export class ReportService {
           entriesCount: bigint | number;
           entriesUnits: any;
           entriesAmount: any;
+          entriesDiscount: any;
           exitsCount: bigint | number;
           exitsUnits: any;
           exitsAmount: any;
@@ -587,6 +590,7 @@ export class ReportService {
           SUM(CASE WHEN m.quantity_changed >= 0 THEN 1 ELSE 0 END) AS entriesCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN m.quantity_changed ELSE 0 END), 0) AS entriesUnits,
           COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS entriesAmount,
+          COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN COALESCE(m.discount_amount, 0) ELSE 0 END), 0) AS entriesDiscount,
           SUM(CASE WHEN m.quantity_changed < 0 THEN 1 ELSE 0 END) AS exitsCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.quantity_changed) ELSE 0 END), 0) AS exitsUnits,
           COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS exitsAmount
@@ -720,25 +724,42 @@ export class ReportService {
         ? Number(((totalWasteAmount / totalConsumedAndWaste) * 100).toFixed(1))
         : 0;
 
-    const supplierPurchaseSlices: ChartSliceDTO[] = supplierPurchaseRows.map((s, idx) => {
-      const value = round4(Number(s.totalAmt || 0));
-      const disc = round4(Number(s.totalDiscount || 0));
-      const units = round4(Number(s.totalUnits || 0));
-      const count = Number(s.cnt || 0);
-      return {
+    const supplierPurchaseSlices: ChartSliceDTO[] = supplierPurchaseRows
+      .map((s) => {
+        const grossValue = round4(Number(s.totalAmt || 0));
+        const discountAmount = round4(Number(s.totalDiscount || 0));
+        const netValue = round4(Math.max(0, grossValue - discountAmount));
+        const units = round4(Number(s.totalUnits || 0));
+        const count = Number(s.cnt || 0);
+        return {
+          supplierName: s.supplierName,
+          grossValue,
+          discountAmount,
+          netValue,
+          units,
+          count,
+        };
+      })
+      .sort((a, b) => b.netValue - a.netValue || b.grossValue - a.grossValue)
+      .map((s, idx) => ({
         id: `sup-${idx}`,
         label: s.supplierName,
-        value,
-        count,
+        value: s.netValue,
+        grossValue: s.grossValue,
+        discountAmount: s.discountAmount,
+        count: s.count,
         percentage:
-          totalPurchasesAmount > 0 ? Number(((value / totalPurchasesAmount) * 100).toFixed(1)) : 0,
+          totalPurchasesNetAmount > 0
+            ? Number(((s.netValue / totalPurchasesNetAmount) * 100).toFixed(1))
+            : totalPurchasesAmount > 0
+              ? Number(((s.grossValue / totalPurchasesAmount) * 100).toFixed(1))
+              : 0,
         color: getChartColor(idx),
         sublabel:
-          disc > 0
-            ? `${count} compra(s) • ${units} unid. • Desc: -$${disc.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
-            : `${count} compra(s) • ${units} unid.`,
-      };
-    });
+          s.discountAmount > 0
+            ? `${s.count} compra(s) • Bruto: $${s.grossValue.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} • Desc: -$${s.discountAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
+            : `${s.count} compra(s) • ${s.units} unid.`,
+      }));
 
     const rawExitSlices = [
       {
@@ -834,10 +855,14 @@ export class ReportService {
     }));
 
     const summaryRaw = filteredSummaryRow[0];
+    const summaryEntriesAmount = round4(Number(summaryRaw?.entriesAmount || 0));
+    const summaryEntriesDiscount = round4(Number(summaryRaw?.entriesDiscount || 0));
     const generalMovementsSummary = {
       entriesCount: Number(summaryRaw?.entriesCount || 0),
       entriesUnits: round4(Number(summaryRaw?.entriesUnits || 0)),
-      entriesAmount: round4(Number(summaryRaw?.entriesAmount || 0)),
+      entriesAmount: summaryEntriesAmount,
+      entriesDiscount: summaryEntriesDiscount,
+      entriesNetAmount: round4(Math.max(0, summaryEntriesAmount - summaryEntriesDiscount)),
       exitsCount: Number(summaryRaw?.exitsCount || 0),
       exitsUnits: round4(Number(summaryRaw?.exitsUnits || 0)),
       exitsAmount: round4(Number(summaryRaw?.exitsAmount || 0)),
