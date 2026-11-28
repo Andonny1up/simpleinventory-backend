@@ -34,6 +34,11 @@ enum MovementType {
   AJUSTE
 }
 
+enum EventStatus {
+  ACTIVE
+  CLOSED
+}
+
 // ─────────────────────────────────────────────────────────────
 // PLATAFORMA (fuera de cualquier tenant)
 // ─────────────────────────────────────────────────────────────
@@ -71,6 +76,7 @@ model Tenant {
   categories  Category[]
   products    Product[]
   suppliers   Supplier[]
+  events      InventoryEvent[]
   movements   InventoryMovement[]
   surveys     PriceSurvey[]
   scoutPlaces PriceScoutPlace[]
@@ -299,26 +305,49 @@ model ProductSupplier {
 }
 
 // ─────────────────────────────────────────────────────────────
+// EVENTOS (1 a muchos con lotes / movimientos de inventario)
+// ─────────────────────────────────────────────────────────────
+
+model InventoryEvent {
+  id          String      @id @default(uuid()) @db.VarChar(36)
+  tenantId    String      @map("tenant_id") @db.VarChar(36)
+  name        String      @db.VarChar(150)
+  eventDate   DateTime?   @map("event_date") @db.Date
+  description String?     @db.Text
+  status      EventStatus @default(ACTIVE)
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  tenant    Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  movements InventoryMovement[]
+
+  @@index([tenantId, isActive, status])
+  @@index([tenantId, createdAt])
+  @@map("inventory_events")
+}
+
+// ─────────────────────────────────────────────────────────────
 // KARDEX
 // ─────────────────────────────────────────────────────────────
 
 model InventoryMovement {
-  id              String       @id @default(uuid()) @db.VarChar(36)
-  tenantId        String       @map("tenant_id") @db.VarChar(36)
-  productId       String       @map("product_id") @db.VarChar(36)
-  movementType    MovementType @map("movement_type")
+  id                 String       @id @default(uuid()) @db.VarChar(36)
+  tenantId           String       @map("tenant_id") @db.VarChar(36)
+  productId          String       @map("product_id") @db.VarChar(36)
+  movementType       MovementType @map("movement_type")
   /// En unidades base (+ entradas, − salidas)
-  quantityChanged Decimal      @map("quantity_changed") @db.Decimal(16, 4)
-  stockAfter      Decimal      @map("stock_after") @db.Decimal(16, 4)
-  unitCost        Decimal      @map("unit_cost") @db.Decimal(16, 4)
-  unitPrice       Decimal?     @map("unit_price") @db.Decimal(16, 4)
+  quantityChanged    Decimal      @map("quantity_changed") @db.Decimal(16, 4)
+  stockAfter         Decimal      @map("stock_after") @db.Decimal(16, 4)
+  unitCost           Decimal      @map("unit_cost") @db.Decimal(16, 4)
+  unitPrice          Decimal?     @map("unit_price") @db.Decimal(16, 4)
   /// Total exacto de la operación (monto bruto = cantidad * unitCost; no se recalcula desde el unitario)
-  totalAmount        Decimal? @map("total_amount") @db.Decimal(16, 4)
+  totalAmount        Decimal?     @map("total_amount") @db.Decimal(16, 4)
   /// Descuento prorrateado/repartido asignado a esta línea de compra (no altera CPP ni unitCost)
-  discountAmount     Decimal  @default(0) @map("discount_amount") @db.Decimal(16, 4)
+  discountAmount     Decimal      @default(0) @map("discount_amount") @db.Decimal(16, 4)
   /// Descuento total original aplicado al lote completo (referencia del lote)
-  batchDiscountTotal Decimal  @default(0) @map("batch_discount_total") @db.Decimal(16, 4)
-  grossProfit        Decimal? @map("gross_profit") @db.Decimal(16, 4)
+  batchDiscountTotal Decimal      @default(0) @map("batch_discount_total") @db.Decimal(16, 4)
+  grossProfit        Decimal?     @map("gross_profit") @db.Decimal(16, 4)
 
   // Compra por paquete (trazabilidad)
   packageName     String?  @map("package_name") @db.VarChar(100)
@@ -331,20 +360,28 @@ model InventoryMovement {
   supplierId           String? @map("supplier_id") @db.VarChar(36)
   supplierNameSnapshot String? @map("supplier_name_snapshot") @db.VarChar(150)
 
+  // Evento opcional ligado al lote/movimiento (1 evento -> muchos lotes)
+  eventId         String? @map("event_id") @db.VarChar(36)
+  /// Si esta salida fue generada mediante "Salida por Lote", guarda el batchCode de origen (ej. LOTE-ENT-...)
+  sourceBatchCode String? @map("source_batch_code") @db.VarChar(100)
+
   referenceId String?  @map("reference_id") @db.VarChar(100)
   notes       String?  @db.VarChar(255)
   userId      String?  @map("user_id") @db.VarChar(36)
   username    String?  @db.VarChar(60)
   createdAt   DateTime @default(now()) @map("created_at")
 
-  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  product  Product   @relation(fields: [productId], references: [id])
-  supplier Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product  Product         @relation(fields: [productId], references: [id])
+  supplier Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  event    InventoryEvent? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  user     User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, productId, createdAt])
   @@index([tenantId, movementType, createdAt])
   @@index([tenantId, supplierId])
+  @@index([tenantId, eventId])
+  @@index([tenantId, sourceBatchCode])
   @@map("inventory_movements")
 }
 

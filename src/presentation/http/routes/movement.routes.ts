@@ -21,6 +21,13 @@ export function createMovementRouter(): Router {
     MovementController.recordConsumption
   );
 
+  // Consulta de lote de entrada con stock en vivo para "Salida por Lote"
+  router.get(
+    "/batch/:batchCode",
+    requirePermission("read_inventory", "adjust_stock_inventory", "create_inventory"),
+    MovementController.getEntryBatchForExit
+  );
+
   // Registro en Lote tipo Excel (Entradas y Salidas)
   router.post(
     "/batch-entry",

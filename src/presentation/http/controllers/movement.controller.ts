@@ -9,6 +9,7 @@ export class MovementController {
         productId,
         supplierId,
         supplierName,
+        eventId,
         movementType,
         direction,
         search,
@@ -30,6 +31,7 @@ export class MovementController {
           productId: productId ? String(productId) : undefined,
           supplierId: supplierId ? String(supplierId) : undefined,
           supplierName: supplierName ? String(supplierName) : undefined,
+          eventId: eventId ? String(eventId) : undefined,
           movementType: movementType ? String(movementType) : undefined,
           direction: direction === "in" || direction === "out" ? direction : undefined,
           search: search ? String(search) : undefined,
@@ -136,6 +138,18 @@ export class MovementController {
       res.status(201).json({ success: true, data: result });
     } catch (err: any) {
       res.status(400).json({ success: false, error: { message: err.message } });
+    }
+  }
+
+  static async getEntryBatchForExit(req: AuthenticatedRequest, res: Response) {
+    try {
+      const result = await InventoryService.getEntryBatchForExit(
+        req.tenantId!,
+        String(req.params.batchCode || "")
+      );
+      res.json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(404).json({ success: false, error: { message: err.message } });
     }
   }
 

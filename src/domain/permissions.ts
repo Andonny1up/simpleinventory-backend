@@ -59,6 +59,7 @@ export const DEFAULT_PERMISSIONS: PermissionDraft[] = [
     description: "Permite registrar mermas, consumos internos y ajustes manuales en el Kardex",
   },
   ...generatePermissions("suppliers", "Proveedores"),
+  ...generatePermissions("events", "Eventos"),
   {
     tag: "nav_reports",
     name: "Navegar Reportes",

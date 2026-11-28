@@ -125,9 +125,9 @@ export class InventoryService {
         dto.recordInitialMovement !== undefined
           ? Boolean(dto.recordInitialMovement)
           : Boolean(
-              (dto.package && Number(dto.package.packagesQty) > 0) ||
-                Number(dto.directQuantity) > 0
-            );
+            (dto.package && Number(dto.package.packagesQty) > 0) ||
+            Number(dto.directQuantity) > 0
+          );
 
       // 3. Cálculos de costo unitario y (si aplica) movimiento inicial
       let totalUnits = 0;
@@ -140,11 +140,11 @@ export class InventoryService {
           package:
             dto.package && Number(dto.package.packagesQty) > 0
               ? {
-                  packageName: dto.package.packageName,
-                  unitsCount: Number(dto.package.unitsCount) || 1,
-                  packageCost: Number(dto.package.packageCost) || 0,
-                  packagesQty: Number(dto.package.packagesQty) || 1,
-                }
+                packageName: dto.package.packageName,
+                unitsCount: Number(dto.package.unitsCount) || 1,
+                packageCost: Number(dto.package.packageCost) || 0,
+                packagesQty: Number(dto.package.packagesQty) || 1,
+              }
               : undefined,
           directQuantity: dto.directQuantity,
           directUnitCost: dto.directUnitCost,
@@ -911,6 +911,7 @@ export class InventoryService {
         include: {
           product: { select: { id: true, name: true, systemCode: true, baseUnit: true } },
           supplier: { select: { id: true, name: true } },
+          event: { select: { id: true, name: true, eventDate: true, status: true } },
           user: { select: { id: true, name: true, username: true } },
         },
       });
@@ -990,11 +991,11 @@ export class InventoryService {
         ...(filters.movementType ? { movementType: filters.movementType } : {}),
         ...(parsedStartDate || parsedEndDate
           ? {
-              createdAt: {
-                ...(parsedStartDate ? { gte: parsedStartDate } : {}),
-                ...(parsedEndDate ? { lte: parsedEndDate } : {}),
-              },
-            }
+            createdAt: {
+              ...(parsedStartDate ? { gte: parsedStartDate } : {}),
+              ...(parsedEndDate ? { lte: parsedEndDate } : {}),
+            },
+          }
           : {}),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -1004,6 +1005,7 @@ export class InventoryService {
           select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
         },
         supplier: { select: { id: true, name: true } },
+        event: { select: { id: true, name: true, eventDate: true, status: true } },
         user: { select: { id: true, name: true, username: true } },
       },
     });
@@ -1020,6 +1022,7 @@ export class InventoryService {
       productId?: string;
       supplierId?: string;
       supplierName?: string;
+      eventId?: string;
       movementType?: string;
       direction?: "in" | "out";
       search?: string;
@@ -1049,6 +1052,13 @@ export class InventoryService {
     }
     if (filters.supplierId) {
       conditions.push(Prisma.sql`m.supplier_id = ${filters.supplierId}`);
+    }
+    if (filters.eventId && filters.eventId !== "all") {
+      if (filters.eventId === "__none__") {
+        conditions.push(Prisma.sql`m.event_id IS NULL`);
+      } else {
+        conditions.push(Prisma.sql`m.event_id = ${filters.eventId}`);
+      }
     }
     if (filters.supplierName && filters.supplierName !== "all") {
       if (filters.supplierName === "__none__" || filters.supplierName === "Compra Directa / Sin Proveedor") {
@@ -1095,8 +1105,10 @@ export class InventoryService {
         OR p.system_code LIKE ${likePattern}
         OR m.notes LIKE ${likePattern}
         OR m.reference_id LIKE ${likePattern}
+        OR m.source_batch_code LIKE ${likePattern}
         OR m.supplier_name_snapshot LIKE ${likePattern}
         OR m.package_info LIKE ${likePattern}
+        OR ev.name LIKE ${likePattern}
       )`);
     }
 
@@ -1132,6 +1144,7 @@ export class InventoryService {
           COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
+        LEFT JOIN inventory_events ev ON ev.id = m.event_id
         WHERE ${whereClause}
       `);
 
@@ -1146,6 +1159,7 @@ export class InventoryService {
         SELECT m.id
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
+        LEFT JOIN inventory_events ev ON ev.id = m.event_id
         WHERE ${whereClause}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT ${pageSize} OFFSET ${offset}
@@ -1161,6 +1175,7 @@ export class InventoryService {
               select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
             },
             supplier: { select: { id: true, name: true } },
+            event: { select: { id: true, name: true, eventDate: true, status: true } },
             user: { select: { id: true, name: true, username: true } },
           },
         });
@@ -1197,6 +1212,7 @@ export class InventoryService {
         COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount
       FROM inventory_movements m
       LEFT JOIN products p ON p.id = m.product_id
+      LEFT JOIN inventory_events ev ON ev.id = m.event_id
       WHERE ${whereClause}
     `);
 
@@ -1215,6 +1231,7 @@ export class InventoryService {
         MAX(m.created_at) AS latestAt
       FROM inventory_movements m
       LEFT JOIN products p ON p.id = m.product_id
+      LEFT JOIN inventory_events ev ON ev.id = m.event_id
       WHERE ${whereClause}
       GROUP BY batchKey
       ORDER BY latestAt DESC, batchKey DESC
@@ -1246,6 +1263,7 @@ export class InventoryService {
           ${batchKeyExpr} AS batchKey
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
+        LEFT JOIN inventory_events ev ON ev.id = m.event_id
         WHERE ${whereClause}
           AND (${batchKeyExpr}) IN (${Prisma.join(pageBatchKeys)})
         ORDER BY m.created_at DESC, m.id DESC
@@ -1260,6 +1278,7 @@ export class InventoryService {
           select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
         },
         supplier: { select: { id: true, name: true } },
+        event: { select: { id: true, name: true, eventDate: true, status: true } },
         user: { select: { id: true, name: true, username: true } },
       },
     });
@@ -1303,6 +1322,11 @@ export class InventoryService {
           externalRef,
           movementType: m.movementType,
           supplierName: m.supplierNameSnapshot || m.supplier?.name || null,
+          eventId: m.event?.id || m.eventId || null,
+          eventName: m.event?.name || null,
+          eventStatus: m.event?.status || null,
+          sourceBatchCode: m.sourceBatchCode || null,
+          dispatchedExitBatchCode: null as string | null,
           createdAt: m.createdAt,
           userName: m.user?.name || m.user?.username || m.username || null,
           totalAmount: gross,
@@ -1315,6 +1339,44 @@ export class InventoryService {
     }
 
     const batches = pageBatchKeys.map((k) => groupedMap.get(k)).filter(Boolean);
+
+    // Detectar qué lotes de entrada de esta página ya tienen una salida por lote activa (evita doble salida)
+    const entryBatchCodes = batches
+      .filter((b: any) => b.items.some((it: any) => Number(it.quantityChanged) > 0))
+      .map((b: any) => b.batchCode)
+      .filter(Boolean);
+
+    if (entryBatchCodes.length > 0) {
+      const dispatchedRows = await prisma.$queryRaw<
+        Array<{ sourceBatchCode: string; exitRef: string | null; exitId: string }>
+      >(Prisma.sql`
+        SELECT
+          m.source_batch_code AS sourceBatchCode,
+          m.reference_id AS exitRef,
+          m.id AS exitId
+        FROM inventory_movements m
+        WHERE m.tenant_id = ${tenantId}
+          AND m.source_batch_code IN (${Prisma.join(entryBatchCodes)})
+          AND (m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')
+          AND (m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')
+        ORDER BY m.created_at DESC
+      `);
+
+      const dispatchBySource = new Map<string, string>();
+      for (const dr of dispatchedRows) {
+        if (!dr.sourceBatchCode || dispatchBySource.has(dr.sourceBatchCode)) continue;
+        const exitCode = dr.exitRef
+          ? dr.exitRef.split("|")[0]!.trim()
+          : `MOV-${dr.exitId.substring(0, 6).toUpperCase()}`;
+        dispatchBySource.set(dr.sourceBatchCode, exitCode);
+      }
+
+      for (const b of batches) {
+        if (dispatchBySource.has(b.batchCode)) {
+          b.dispatchedExitBatchCode = dispatchBySource.get(b.batchCode) || null;
+        }
+      }
+    }
 
     return {
       items: enrichedMembers,
@@ -1523,6 +1585,7 @@ export class InventoryService {
     userId?: string;
     username?: string;
     supplierId?: string;
+    eventId?: string;
     movementType?: "COMPRA" | "AJUSTE";
     movementDate?: string;
     referenceCode?: string;
@@ -1576,6 +1639,17 @@ export class InventoryService {
         }
       } else if (movType === "COMPRA") {
         throw new Error("Debes seleccionar un proveedor para registrar una compra.");
+      }
+
+      let linkedEvent: { id: string; name: string } | null = null;
+      if (dto.eventId && dto.eventId.trim()) {
+        linkedEvent = await tx.inventoryEvent.findFirst({
+          where: { id: dto.eventId.trim(), tenantId: dto.tenantId, isActive: true },
+          select: { id: true, name: true },
+        });
+        if (!linkedEvent) {
+          throw new Error("El evento seleccionado no es válido o fue eliminado.");
+        }
       }
 
       const createdMovements: any[] = [];
@@ -1770,6 +1844,7 @@ export class InventoryService {
             packageCost: item.package ? new Prisma.Decimal(item.package.packageCost) : null,
             supplierId: supplier?.id || null,
             supplierNameSnapshot: supplier?.name || null,
+            eventId: linkedEvent?.id || null,
             referenceId: finalReferenceId,
             notes: item.notes?.trim() || dto.notes?.trim() || `Entrada en lote (${batchCode})`,
             userId: dto.userId,
@@ -1789,9 +1864,8 @@ export class InventoryService {
           action: "RECORD_BATCH_ENTRY",
           entity: "inventory_movement",
           entityId: createdMovements[0]?.id,
-          details: `Registro de lote de entrada ${batchCode} con ${createdMovements.length} producto(s)${
-            supplier ? ` del proveedor "${supplier.name}"` : ""
-          }`,
+          details: `Registro de lote de entrada ${batchCode} con ${createdMovements.length} producto(s)${supplier ? ` del proveedor "${supplier.name}"` : ""
+        }${ linkedEvent? ` [Evento: ${linkedEvent.name}]` : ""}`,
         },
         tx
       );
@@ -1806,12 +1880,143 @@ export class InventoryService {
   }
 
   /**
+   * Obtener el detalle en vivo de un lote de entrada para pre-cargar "Salida por Lote"
+   * (verifica si ya fue descargado previamente y trae el stock real actual de cada producto).
+   */
+  static async getEntryBatchForExit(tenantId: string, rawBatchCode: string) {
+    const cleanCode = String(rawBatchCode || "").trim().split("|")[0]?.trim() || "";
+    if (!cleanCode) {
+      throw new Error("Código de lote requerido.");
+    }
+
+    const likePrefix = `${ cleanCode } | % `;
+    const matchedIds = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT m.id
+      FROM inventory_movements m
+      WHERE m.tenant_id = ${ tenantId }
+        AND m.quantity_changed > 0
+        AND(m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')
+        AND(m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')
+        AND(m.reference_id = ${ cleanCode } OR m.reference_id LIKE ${ likePrefix })
+      ORDER BY m.created_at ASC, m.id ASC
+      `);
+
+    if (matchedIds.length === 0) {
+      throw new Error(`No se encontró un lote de entrada activo con código "${cleanCode}".`);
+    }
+
+    const movs = await prisma.inventoryMovement.findMany({
+      where: { id: { in: matchedIds.map((r) => r.id) } },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            systemCode: true,
+            baseUnit: true,
+            currentStock: true,
+            costPrice: true,
+            salePrice: true,
+            isActive: true,
+          },
+        },
+        event: { select: { id: true, name: true, eventDate: true, status: true } },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+
+    // Verificar si ya existe una salida activa generada desde este lote
+    const existingDispatches = await prisma.$queryRaw<
+      Array<{ exitRef: string | null; exitId: string }>
+    >(Prisma.sql`
+      SELECT m.reference_id AS exitRef, m.id AS exitId
+      FROM inventory_movements m
+      WHERE m.tenant_id = ${ tenantId }
+        AND m.source_batch_code = ${ cleanCode }
+        AND(m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')
+        AND(m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')
+      ORDER BY m.created_at DESC
+      LIMIT 1
+      `);
+
+    const dispatchedRow = existingDispatches[0];
+    const dispatchedExitBatchCode = dispatchedRow
+      ? dispatchedRow.exitRef
+        ? dispatchedRow.exitRef.split("|")[0]!.trim()
+        : `MOV - ${ dispatchedRow.exitId.substring(0, 6).toUpperCase() }`
+      : null;
+
+    const first = movs[0]!;
+    const rawRef = first.referenceId?.trim() || "";
+    const refParts = rawRef.split("|").map((s) => s.trim());
+    const externalRef = refParts.length > 1 ? refParts.slice(1).join(" | ") : null;
+
+    // Agrupar por productId por seguridad (un lote normal ya tiene 1 fila por producto)
+    const itemsByProduct = new Map<
+      string,
+      {
+        productId: string;
+        productName: string;
+        systemCode: string;
+        baseUnit: string;
+        quantity: number;
+        currentStock: number;
+        costPrice: number;
+        salePrice: number;
+        isActive: boolean;
+        hasEnoughStock: boolean;
+      }
+    >();
+
+    for (const m of movs) {
+      const p = m.product;
+      if (!p) continue;
+      const qty = round4(Number(m.quantityChanged));
+      const existing = itemsByProduct.get(p.id);
+      if (existing) {
+        existing.quantity = round4(existing.quantity + qty);
+        existing.hasEnoughStock = existing.currentStock >= existing.quantity - 0.00001;
+      } else {
+        const currStock = round4(Number(p.currentStock));
+        itemsByProduct.set(p.id, {
+          productId: p.id,
+          productName: p.name,
+          systemCode: p.systemCode,
+          baseUnit: p.baseUnit,
+          quantity: qty,
+          currentStock: currStock,
+          costPrice: round4(Number(p.costPrice)),
+          salePrice: round4(Number(p.salePrice)),
+          isActive: p.isActive,
+          hasEnoughStock: currStock >= qty - 0.00001,
+        });
+      }
+    }
+
+    const items = Array.from(itemsByProduct.values());
+
+    return {
+      batchCode: cleanCode,
+      externalRef,
+      supplierName: first.supplierNameSnapshot || null,
+      eventId: first.event?.id || first.eventId || null,
+      eventName: first.event?.name || null,
+      createdAt: first.createdAt,
+      dispatchedExitBatchCode,
+      allItemsHaveEnoughStock: items.every((i) => i.isActive && i.hasEnoughStock),
+      items,
+    };
+  }
+
+  /**
    * Registrar un lote de SALIDAS (Consumo por defecto, Merma, Ajuste de salida o Venta)
    */
   static async recordBatchExit(dto: {
     tenantId: string;
     userId?: string;
     username?: string;
+    eventId?: string;
+    sourceBatchCode?: string;
     movementType?: "CONSUMO" | "MERMA" | "AJUSTE" | "VENTA";
     movementDate?: string;
     referenceCode?: string;
@@ -1845,7 +2050,7 @@ export class InventoryService {
     const effectiveCreatedAt = this.resolveMovementDateTime(dto.movementDate);
     const batchCode = this.buildBatchCode("SAL");
     const finalReferenceId = dto.referenceCode?.trim()
-      ? `${batchCode} | ${dto.referenceCode.trim()}`
+      ? `${ batchCode } | ${ dto.referenceCode.trim() }`
       : batchCode;
 
     return await prisma.$transaction(async (tx) => {
@@ -1856,6 +2061,61 @@ export class InventoryService {
         dto.items.map((it) => it.productId)
       );
 
+      // Si es una Salida por Lote, verificar estrictamente que ese lote no haya sido descargado antes
+      const cleanSourceBatch = dto.sourceBatchCode?.trim()
+        ? dto.sourceBatchCode.trim().split("|")[0]!.trim()
+        : null;
+      let resolvedEventId = dto.eventId?.trim() || null;
+
+      if (cleanSourceBatch) {
+        const existingDispatches = await tx.$queryRaw<Array<{ id: string; referenceId: string | null }>>(
+          Prisma.sql`
+            SELECT m.id, m.reference_id AS referenceId
+            FROM inventory_movements m
+            WHERE m.tenant_id = ${ dto.tenantId }
+              AND m.source_batch_code = ${ cleanSourceBatch }
+              AND(m.notes IS NULL OR m.notes NOT LIKE '%[ANULADO]%')
+              AND(m.reference_id IS NULL OR m.reference_id NOT LIKE 'ANULACION:%')
+            LIMIT 1
+      `
+        );
+        if (existingDispatches.length > 0) {
+          const prevExitCode = existingDispatches[0]!.referenceId
+            ? existingDispatches[0]!.referenceId.split("|")[0]!.trim()
+            : existingDispatches[0]!.id.substring(0, 6).toUpperCase();
+          throw new Error(
+            `Ya se realizó la salida del lote ${ cleanSourceBatch }(registrada en ${ prevExitCode }).No se puede volver a dar salida al mismo lote.`
+          );
+        }
+
+        // Heredar automáticamente el eventId del lote de origen si no se envió uno explícito
+        if (!resolvedEventId) {
+          const likePrefix = `${ cleanSourceBatch } | % `;
+          const sourceEvRows = await tx.$queryRaw<Array<{ eventId: string | null }>>(Prisma.sql`
+            SELECT m.event_id AS eventId
+            FROM inventory_movements m
+            WHERE m.tenant_id = ${ dto.tenantId }
+              AND m.event_id IS NOT NULL
+              AND(m.reference_id = ${ cleanSourceBatch } OR m.reference_id LIKE ${ likePrefix })
+            LIMIT 1
+      `);
+          if (sourceEvRows[0]?.eventId) {
+            resolvedEventId = sourceEvRows[0].eventId;
+          }
+        }
+      }
+
+      let linkedEvent: { id: string; name: string } | null = null;
+      if (resolvedEventId) {
+        linkedEvent = await tx.inventoryEvent.findFirst({
+          where: { id: resolvedEventId, tenantId: dto.tenantId, isActive: true },
+          select: { id: true, name: true },
+        });
+        if (!linkedEvent) {
+          throw new Error("El evento seleccionado no es válido o fue eliminado.");
+        }
+      }
+
       const createdMovements: any[] = [];
 
       for (const item of dto.items) {
@@ -1863,7 +2123,7 @@ export class InventoryService {
           where: { id: item.productId, tenantId: dto.tenantId, isActive: true },
         });
         if (!product) {
-          throw new Error(`Producto no encontrado o inactivo (${item.productId})`);
+          throw new Error(`Producto no encontrado o inactivo(${ item.productId })`);
         }
 
         const qty = Number(item.quantity);
@@ -1915,8 +2175,15 @@ export class InventoryService {
             unitPrice: new Prisma.Decimal(effectiveUnitPrice),
             totalAmount: new Prisma.Decimal(effectiveTotalAmount),
             grossProfit: new Prisma.Decimal(effectiveGrossProfit),
+            eventId: linkedEvent?.id || null,
+            sourceBatchCode: cleanSourceBatch,
             referenceId: finalReferenceId,
-            notes: item.notes?.trim() || dto.notes?.trim() || defaultNoteByType[movType],
+            notes:
+              item.notes?.trim() ||
+              dto.notes?.trim() ||
+              (cleanSourceBatch
+                ? `Salida rápida del lote ${ cleanSourceBatch }`
+                : defaultNoteByType[movType]),
             userId: dto.userId,
             username: dto.username || "sistema",
             createdAt: effectiveCreatedAt,
@@ -1934,7 +2201,9 @@ export class InventoryService {
           action: "RECORD_BATCH_EXIT",
           entity: "inventory_movement",
           entityId: createdMovements[0]?.id,
-          details: `Registro de lote de salida (${movType}) ${batchCode} con ${createdMovements.length} producto(s)`,
+          details: `Registro de lote de salida(${ movType }) ${ batchCode } con ${ createdMovements.length } producto(s)${
+      cleanSourceBatch? ` desde lote origen ${cleanSourceBatch}` : ""
+          }${ linkedEvent ? ` [Evento: ${linkedEvent.name}]` : "" } `,
         },
         tx
       );
@@ -2018,7 +2287,7 @@ export class InventoryService {
         });
 
       // 1. Marcar el movimiento original como [ANULADO] sin borrarlo del libro mayor
-      const updatedOriginalNotes = `[ANULADO] ${target.notes || ""} (Motivo: ${cleanReason})`.substring(
+      const updatedOriginalNotes = `[ANULADO] ${ target.notes || "" } (Motivo: ${ cleanReason })`.substring(
         0,
         250
       );
@@ -2118,9 +2387,11 @@ export class InventoryService {
           grossProfit: new Prisma.Decimal(0),
           supplierId: target.supplierId,
           supplierNameSnapshot: target.supplierNameSnapshot,
-          packageInfo: target.packageInfo ? `Anulación: ${target.packageInfo}` : null,
-          referenceId: `ANULACION:${target.id}`,
-          notes: `Contra-asiento por anulación de ${target.movementType}: ${cleanReason}`.substring(
+          eventId: target.eventId,
+          sourceBatchCode: target.sourceBatchCode,
+          packageInfo: target.packageInfo ? `Anulación: ${ target.packageInfo } ` : null,
+          referenceId: `ANULACION:${ target.id } `,
+          notes: `Contra - asiento por anulación de ${ target.movementType }: ${ cleanReason } `.substring(
             0,
             250
           ),
@@ -2137,7 +2408,7 @@ export class InventoryService {
           action: "VOID_MOVEMENT",
           entity: "inventory_movement",
           entityId: target.id,
-          details: `Anulación por contra-asiento del movimiento ${target.id} del producto "${target.product.name}". Motivo: ${cleanReason}`,
+          details: `Anulación por contra - asiento del movimiento ${ target.id } del producto "${target.product.name}".Motivo: ${ cleanReason } `,
           oldValues: {
             stock: Number(target.product.currentStock),
             costPrice: Number(target.product.costPrice),
