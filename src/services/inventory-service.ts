@@ -905,7 +905,7 @@ export class InventoryService {
 
     const counterByOriginalId = new Map<string, any>();
     if (voidedIds.length > 0) {
-      const refIds = voidedIds.map((id) => `ANULACION:${id}`);
+      const refIds = voidedIds.flatMap((id) => [`ANULACION:${id}`, `ANULACION:${id} `]);
       const counters = await prisma.inventoryMovement.findMany({
         where: { tenantId, referenceId: { in: refIds } },
         include: {
@@ -917,7 +917,7 @@ export class InventoryService {
       });
       for (const c of counters) {
         if (c.referenceId?.startsWith("ANULACION:")) {
-          counterByOriginalId.set(c.referenceId.slice("ANULACION:".length), c);
+          counterByOriginalId.set(c.referenceId.slice("ANULACION:".length).trim(), c);
         }
       }
     }
@@ -1970,7 +1970,7 @@ export class InventoryService {
     const dispatchedExitBatchCode = dispatchedRow
       ? dispatchedRow.exitRef
         ? dispatchedRow.exitRef.split("|")[0]!.trim()
-        : `MOV - ${ dispatchedRow.exitId.substring(0, 6).toUpperCase() }`
+        : `MOV-${dispatchedRow.exitId.substring(0, 6).toUpperCase()}`
       : null;
 
     const first = movs[0]!;
@@ -2111,7 +2111,7 @@ export class InventoryService {
             ? existingDispatches[0]!.referenceId.split("|")[0]!.trim()
             : existingDispatches[0]!.id.substring(0, 6).toUpperCase();
           throw new Error(
-            `Ya se realizó la salida del lote ${ cleanSourceBatch }(registrada en ${ prevExitCode }).No se puede volver a dar salida al mismo lote.`
+            `Ya se realizó la salida del lote ${cleanSourceBatch} (registrada en ${prevExitCode}). No se puede volver a dar salida al mismo lote.`
           );
         }
 
@@ -2416,9 +2416,9 @@ export class InventoryService {
           supplierNameSnapshot: target.supplierNameSnapshot,
           eventId: target.eventId,
           sourceBatchCode: target.sourceBatchCode,
-          packageInfo: target.packageInfo ? `Anulación: ${ target.packageInfo } ` : null,
-          referenceId: `ANULACION:${ target.id } `,
-          notes: `Contra - asiento por anulación de ${ target.movementType }: ${ cleanReason } `.substring(
+          packageInfo: target.packageInfo ? `Anulación: ${target.packageInfo}` : null,
+          referenceId: `ANULACION:${target.id}`,
+          notes: `Contra-asiento por anulación de ${target.movementType}: ${cleanReason}`.substring(
             0,
             250
           ),
@@ -2435,7 +2435,7 @@ export class InventoryService {
           action: "VOID_MOVEMENT",
           entity: "inventory_movement",
           entityId: target.id,
-          details: `Anulación por contra - asiento del movimiento ${ target.id } del producto "${target.product.name}".Motivo: ${ cleanReason } `,
+          details: `Anulación por contra-asiento del movimiento ${target.id} del producto "${target.product.name}". Motivo: ${cleanReason}`,
           oldValues: {
             stock: Number(target.product.currentStock),
             costPrice: Number(target.product.costPrice),
