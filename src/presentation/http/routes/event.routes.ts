@@ -7,12 +7,8 @@ export function createEventRouter(): Router {
 
   router.use(requireTenantAuth);
 
-  // Listar eventos (también accesible a quienes operan entradas/Kardex para poder seleccionar evento en un lote)
-  router.get(
-    "/",
-    requirePermission("read_events", "nav_events", "read_inventory", "create_inventory"),
-    EventController.listEvents
-  );
+  // Listar eventos (estrictamente restringido a usuarios con permiso de Eventos)
+  router.get("/", requirePermission("read_events", "nav_events"), EventController.listEvents);
 
   router.post("/", requirePermission("create_events"), EventController.createEvent);
   router.put("/:id", requirePermission("edit_events"), EventController.updateEvent);

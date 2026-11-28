@@ -974,8 +974,10 @@ export class InventoryService {
       startDate?: Date | string;
       endDate?: Date | string;
       limit?: number;
+      includeEvents?: boolean;
     }
   ) {
+    const includeEvents = filters.includeEvents !== false;
     const parsedStartDate = filters.startDate
       ? this.parseFilterDate(filters.startDate, "start")
       : undefined;
@@ -983,7 +985,7 @@ export class InventoryService {
       ? this.parseFilterDate(filters.endDate, "end")
       : undefined;
 
-    return await prisma.inventoryMovement.findMany({
+    const rows = await prisma.inventoryMovement.findMany({
       where: {
         tenantId,
         ...(filters.productId ? { productId: filters.productId } : {}),
@@ -1005,10 +1007,15 @@ export class InventoryService {
           select: { id: true, name: true, systemCode: true, baseUnit: true, currentStock: true },
         },
         supplier: { select: { id: true, name: true } },
-        event: { select: { id: true, name: true, eventDate: true, status: true } },
+        ...(includeEvents
+          ? { event: { select: { id: true, name: true, eventDate: true, status: true } } }
+          : {}),
         user: { select: { id: true, name: true, username: true } },
       },
     });
+
+    if (includeEvents) return rows;
+    return rows.map((r: any) => ({ ...r, eventId: null, event: null }));
   }
 
   /**
@@ -1023,6 +1030,7 @@ export class InventoryService {
       supplierId?: string;
       supplierName?: string;
       eventId?: string;
+      includeEvents?: boolean;
       movementType?: string;
       direction?: "in" | "out";
       search?: string;
@@ -1034,6 +1042,7 @@ export class InventoryService {
       pageSize?: number;
     }
   ) {
+    const includeEvents = filters.includeEvents !== false;
     const view = filters.view === "batches" ? "batches" : "detailed";
     const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 20));
     const requestedPage = Math.max(1, Number(filters.page) || 1);
@@ -1053,7 +1062,7 @@ export class InventoryService {
     if (filters.supplierId) {
       conditions.push(Prisma.sql`m.supplier_id = ${filters.supplierId}`);
     }
-    if (filters.eventId && filters.eventId !== "all") {
+    if (includeEvents && filters.eventId && filters.eventId !== "all") {
       if (filters.eventId === "__none__") {
         conditions.push(Prisma.sql`m.event_id IS NULL`);
       } else {
@@ -1100,16 +1109,28 @@ export class InventoryService {
     const cleanSearch = filters.search?.trim();
     if (cleanSearch) {
       const likePattern = `%${cleanSearch}%`;
-      conditions.push(Prisma.sql`(
-        p.name LIKE ${likePattern}
-        OR p.system_code LIKE ${likePattern}
-        OR m.notes LIKE ${likePattern}
-        OR m.reference_id LIKE ${likePattern}
-        OR m.source_batch_code LIKE ${likePattern}
-        OR m.supplier_name_snapshot LIKE ${likePattern}
-        OR m.package_info LIKE ${likePattern}
-        OR ev.name LIKE ${likePattern}
-      )`);
+      if (includeEvents) {
+        conditions.push(Prisma.sql`(
+          p.name LIKE ${likePattern}
+          OR p.system_code LIKE ${likePattern}
+          OR m.notes LIKE ${likePattern}
+          OR m.reference_id LIKE ${likePattern}
+          OR m.source_batch_code LIKE ${likePattern}
+          OR m.supplier_name_snapshot LIKE ${likePattern}
+          OR m.package_info LIKE ${likePattern}
+          OR ev.name LIKE ${likePattern}
+        )`);
+      } else {
+        conditions.push(Prisma.sql`(
+          p.name LIKE ${likePattern}
+          OR p.system_code LIKE ${likePattern}
+          OR m.notes LIKE ${likePattern}
+          OR m.reference_id LIKE ${likePattern}
+          OR m.source_batch_code LIKE ${likePattern}
+          OR m.supplier_name_snapshot LIKE ${likePattern}
+          OR m.package_info LIKE ${likePattern}
+        )`);
+      }
     }
 
     const whereClause = Prisma.join(conditions, " AND ");
@@ -1181,7 +1202,10 @@ export class InventoryService {
         });
         const byId = new Map(hydrated.map((h) => [h.id, h]));
         const ordered = orderedIds.map((id) => byId.get(id)).filter(Boolean);
-        enriched = await this.enrichMovementsWithVoidMetadata(tenantId, ordered);
+        const enrichedRaw = await this.enrichMovementsWithVoidMetadata(tenantId, ordered);
+        enriched = includeEvents
+          ? enrichedRaw
+          : enrichedRaw.map((m: any) => ({ ...m, eventId: null, event: null }));
       }
 
       return {
@@ -1284,7 +1308,10 @@ export class InventoryService {
     });
     const hydratedById = new Map(hydratedMembers.map((h) => [h.id, h]));
     const orderedMembers = memberIds.map((id) => hydratedById.get(id)).filter(Boolean);
-    const enrichedMembers = await this.enrichMovementsWithVoidMetadata(tenantId, orderedMembers);
+    const enrichedMembersRaw = await this.enrichMovementsWithVoidMetadata(tenantId, orderedMembers);
+    const enrichedMembers = includeEvents
+      ? enrichedMembersRaw
+      : enrichedMembersRaw.map((m: any) => ({ ...m, eventId: null, event: null }));
     const enrichedById = new Map(enrichedMembers.map((m) => [m.id, m]));
 
     const groupedMap = new Map<string, any>();
@@ -1322,9 +1349,9 @@ export class InventoryService {
           externalRef,
           movementType: m.movementType,
           supplierName: m.supplierNameSnapshot || m.supplier?.name || null,
-          eventId: m.event?.id || m.eventId || null,
-          eventName: m.event?.name || null,
-          eventStatus: m.event?.status || null,
+          eventId: includeEvents ? m.event?.id || m.eventId || null : null,
+          eventName: includeEvents ? m.event?.name || null : null,
+          eventStatus: includeEvents ? m.event?.status || null : null,
           sourceBatchCode: m.sourceBatchCode || null,
           dispatchedExitBatchCode: null as string | null,
           createdAt: m.createdAt,
@@ -1889,7 +1916,7 @@ export class InventoryService {
       throw new Error("Código de lote requerido.");
     }
 
-    const likePrefix = `${ cleanCode } | % `;
+    const likePrefix = `${cleanCode} | %`;
     const matchedIds = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT m.id
       FROM inventory_movements m
@@ -2090,15 +2117,15 @@ export class InventoryService {
 
         // Heredar automáticamente el eventId del lote de origen si no se envió uno explícito
         if (!resolvedEventId) {
-          const likePrefix = `${ cleanSourceBatch } | % `;
+          const likePrefix = `${cleanSourceBatch} | %`;
           const sourceEvRows = await tx.$queryRaw<Array<{ eventId: string | null }>>(Prisma.sql`
             SELECT m.event_id AS eventId
             FROM inventory_movements m
             WHERE m.tenant_id = ${ dto.tenantId }
               AND m.event_id IS NOT NULL
-              AND(m.reference_id = ${ cleanSourceBatch } OR m.reference_id LIKE ${ likePrefix })
+              AND (m.reference_id = ${ cleanSourceBatch } OR m.reference_id LIKE ${ likePrefix })
             LIMIT 1
-      `);
+          `);
           if (sourceEvRows[0]?.eventId) {
             resolvedEventId = sourceEvRows[0].eventId;
           }

@@ -11,8 +11,20 @@ export interface TenantUserPayload {
   username: string;
   name: string;
   roleId: string | null;
+  roleName?: string;
   isTenantOwner: boolean;
   permissions: string[];
+}
+
+export function userHasAnyPermission(
+  user: TenantUserPayload | undefined,
+  permissionTags: string[]
+): boolean {
+  if (!user) return false;
+  if (user.isTenantOwner) {
+    return true;
+  }
+  return permissionTags.some((tag) => user.permissions?.includes(tag));
 }
 
 export interface PlatformAdminPayload {
@@ -92,7 +104,7 @@ export function requirePlatformAuth(req: AuthenticatedRequest, res: Response, ne
  *
  * Verifica en tiempo real contra la BD que:
  * 1. El usuario y su negocio (Tenant) sigan activos.
- * 2. El usuario sea dueño (`isTenantOwner`), tenga el rol `Administrador`, o posea el permiso
+ * 2. El usuario sea dueño (`isTenantOwner`), o posea el permiso
  *    en su rol actual o en sus permisos directos (`UserDirectPermission`).
  */
 export function requirePermission(...permissionTags: (string | string[])[]) {
@@ -142,8 +154,11 @@ export function requirePermission(...permissionTags: (string | string[])[]) {
       req.user.permissions = livePermissions;
       req.user.isTenantOwner = dbUser.isTenantOwner;
       req.user.roleId = dbUser.roleId;
+      req.user.roleName = dbUser.role?.name || undefined;
 
-      if (dbUser.isTenantOwner || dbUser.role?.name.toLowerCase() === "administrador") {
+      // Solo el Dueño principal del negocio (isTenantOwner) tiene acceso total automático.
+      // Todos los demás roles (incluido Administrador) respetan estrictamente sus checkboxes de permisos.
+      if (dbUser.isTenantOwner) {
         return next();
       }
 

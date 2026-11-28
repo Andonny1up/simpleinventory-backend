@@ -1,10 +1,14 @@
 import { Response } from "express";
-import { AuthenticatedRequest } from "../middlewares/auth-middleware";
+import { AuthenticatedRequest, userHasAnyPermission } from "../middlewares/auth-middleware";
 import { InventoryService } from "../../../services/inventory-service";
+
+const EVENT_READ_PERMS = ["read_events", "nav_events"];
+const EVENT_USE_PERMS = ["read_events", "nav_events", "create_events", "edit_events"];
 
 export class MovementController {
   static async getKardexMovements(req: AuthenticatedRequest, res: Response) {
     try {
+      const canReadEvents = userHasAnyPermission(req.user, EVENT_READ_PERMS);
       const {
         productId,
         supplierId,
@@ -31,7 +35,8 @@ export class MovementController {
           productId: productId ? String(productId) : undefined,
           supplierId: supplierId ? String(supplierId) : undefined,
           supplierName: supplierName ? String(supplierName) : undefined,
-          eventId: eventId ? String(eventId) : undefined,
+          eventId: canReadEvents && eventId ? String(eventId) : undefined,
+          includeEvents: canReadEvents,
           movementType: movementType ? String(movementType) : undefined,
           direction: direction === "in" || direction === "out" ? direction : undefined,
           search: search ? String(search) : undefined,
@@ -58,6 +63,7 @@ export class MovementController {
           startDate: startDate ? String(startDate) : undefined,
           endDate: endDate ? String(endDate) : undefined,
           limit: limit ? Number(limit) : undefined,
+          includeEvents: canReadEvents,
         }),
         InventoryService.countKardexMovements(req.tenantId!),
       ]);
@@ -115,8 +121,20 @@ export class MovementController {
 
   static async recordBatchEntry(req: AuthenticatedRequest, res: Response) {
     try {
+      const canUseEvents = userHasAnyPermission(req.user, EVENT_USE_PERMS);
+      if (req.body?.eventId && String(req.body.eventId).trim() && !canUseEvents) {
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: "FORBIDDEN",
+            message: "No tienes permiso para asociar eventos a los movimientos.",
+          },
+        });
+      }
+
       const result = await InventoryService.recordBatchEntry({
         ...req.body,
+        eventId: canUseEvents ? req.body?.eventId : undefined,
         tenantId: req.tenantId!,
         userId: req.user!.userId,
         username: req.user!.username,
@@ -129,13 +147,36 @@ export class MovementController {
 
   static async recordBatchExit(req: AuthenticatedRequest, res: Response) {
     try {
+      const canUseEvents = userHasAnyPermission(req.user, EVENT_USE_PERMS);
+      const canReadEvents = userHasAnyPermission(req.user, EVENT_READ_PERMS);
+      if (req.body?.eventId && String(req.body.eventId).trim() && !canUseEvents) {
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: "FORBIDDEN",
+            message: "No tienes permiso para asociar eventos a las salidas.",
+          },
+        });
+      }
+
+      // Nota: Si no tiene permiso de eventos pero sí envía sourceBatchCode (Salida por Lote),
+      // InventoryService.recordBatchExit hereda silenciosamente el eventId del lote origen en BD.
       const result = await InventoryService.recordBatchExit({
         ...req.body,
+        eventId: canUseEvents ? req.body?.eventId : undefined,
         tenantId: req.tenantId!,
         userId: req.user!.userId,
         username: req.user!.username,
       });
-      res.status(201).json({ success: true, data: result });
+
+      const sanitized = canReadEvents
+        ? result
+        : {
+            ...result,
+            movements: result.movements.map((m: any) => ({ ...m, eventId: null })),
+          };
+
+      res.status(201).json({ success: true, data: sanitized });
     } catch (err: any) {
       res.status(400).json({ success: false, error: { message: err.message } });
     }
@@ -143,11 +184,19 @@ export class MovementController {
 
   static async getEntryBatchForExit(req: AuthenticatedRequest, res: Response) {
     try {
+      const canReadEvents = userHasAnyPermission(req.user, EVENT_READ_PERMS);
       const result = await InventoryService.getEntryBatchForExit(
         req.tenantId!,
         String(req.params.batchCode || "")
       );
-      res.json({ success: true, data: result });
+      const sanitized = canReadEvents
+        ? result
+        : {
+            ...result,
+            eventId: null,
+            eventName: null,
+          };
+      res.json({ success: true, data: sanitized });
     } catch (err: any) {
       res.status(404).json({ success: false, error: { message: err.message } });
     }
