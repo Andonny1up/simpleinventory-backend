@@ -451,13 +451,14 @@ export class ReportService {
     ] = await Promise.all([
       this.computeInventoryValuation(tenantId),
 
-      // A) Totales del periodo por tipo de movimiento y dirección
+      // A) Totales del periodo por tipo de movimiento y dirección (incluye costo real de inventario para VENTA)
       prisma.$queryRaw<
         Array<{
           movementType: string;
           isPositive: number;
           cnt: bigint | number;
           totalAmt: any;
+          totalCostAmt: any;
           totalDiscount: any;
           totalProfit: any;
         }>
@@ -467,6 +468,10 @@ export class ReportService {
           CASE WHEN m.quantity_changed >= 0 THEN 1 ELSE 0 END AS isPositive,
           COUNT(*) AS cnt,
           COALESCE(SUM(ABS(m.total_amount)), 0) AS totalAmt,
+          COALESCE(SUM(CASE
+            WHEN m.movement_type = 'VENTA' THEN ABS(m.quantity_changed) * COALESCE(m.unit_cost, 0)
+            ELSE ABS(m.total_amount)
+          END), 0) AS totalCostAmt,
           COALESCE(SUM(COALESCE(m.discount_amount, 0)), 0) AS totalDiscount,
           COALESCE(SUM(COALESCE(m.gross_profit, 0)), 0) AS totalProfit
         FROM inventory_movements m
@@ -553,16 +558,19 @@ export class ReportService {
         ORDER BY totalAmt DESC
       `),
 
-      // E) Serie diaria de flujo (últimos 14 días con actividad en el periodo)
+      // E) Serie diaria de flujo a costo neto de inventario (últimos 14 días con actividad en el periodo)
       prisma.$queryRaw<
         Array<{ dateKey: string; purchasesAmount: any; exitsAmount: any }>
       >(Prisma.sql`
         SELECT * FROM (
           SELECT
             DATE_FORMAT(${localTimestampExpr}, '%Y-%m-%d') AS dateKey,
-            COALESCE(SUM(CASE WHEN m.movement_type = 'COMPRA' THEN ABS(m.total_amount) ELSE 0 END), 0) AS purchasesAmount,
             COALESCE(SUM(CASE
-              WHEN m.movement_type IN ('CONSUMO', 'MERMA', 'VENTA')
+              WHEN m.quantity_changed > 0 THEN GREATEST(0, ABS(m.total_amount) - COALESCE(m.discount_amount, 0))
+              ELSE 0 END), 0) AS purchasesAmount,
+            COALESCE(SUM(CASE
+              WHEN m.movement_type = 'VENTA' THEN ABS(m.quantity_changed) * COALESCE(m.unit_cost, 0)
+              WHEN m.movement_type IN ('CONSUMO', 'MERMA')
                 OR (m.movement_type = 'AJUSTE' AND m.quantity_changed < 0)
               THEN ABS(m.total_amount) ELSE 0 END), 0) AS exitsAmount
           FROM inventory_movements m
@@ -574,7 +582,7 @@ export class ReportService {
         ORDER BY sub.dateKey ASC
       `),
 
-      // F) Resumen exacto de la pestaña Movimientos (respetando filtros de esa pestaña)
+      // F) Resumen exacto de la pestaña Movimientos (a costo neto para que Entradas - Salidas cuadre con Stock)
       prisma.$queryRaw<
         Array<{
           entriesCount: bigint | number;
@@ -584,6 +592,8 @@ export class ReportService {
           exitsCount: bigint | number;
           exitsUnits: any;
           exitsAmount: any;
+          exitsBilledAmount: any;
+          salesProfit: any;
         }>
       >(Prisma.sql`
         SELECT
@@ -593,13 +603,18 @@ export class ReportService {
           COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN COALESCE(m.discount_amount, 0) ELSE 0 END), 0) AS entriesDiscount,
           SUM(CASE WHEN m.quantity_changed < 0 THEN 1 ELSE 0 END) AS exitsCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.quantity_changed) ELSE 0 END), 0) AS exitsUnits,
-          COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS exitsAmount
+          COALESCE(SUM(CASE
+            WHEN m.quantity_changed < 0 AND m.movement_type = 'VENTA' THEN ABS(m.quantity_changed) * COALESCE(m.unit_cost, 0)
+            WHEN m.quantity_changed < 0 THEN ABS(m.total_amount)
+            ELSE 0 END), 0) AS exitsAmount,
+          COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS exitsBilledAmount,
+          COALESCE(SUM(CASE WHEN m.movement_type = 'VENTA' THEN COALESCE(m.gross_profit, 0) ELSE 0 END), 0) AS salesProfit
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
         WHERE ${filteredMovWhere}
       `),
 
-      // G) Consolidado por producto (respetando filtros de la pestaña Movimientos)
+      // G) Consolidado por producto (Entradas netas vs Salidas a costo para cuadrar con Stock)
       prisma.$queryRaw<
         Array<{
           productId: string;
@@ -622,10 +637,13 @@ export class ReportService {
           COALESCE(p.base_unit, '') AS baseUnit,
           SUM(CASE WHEN m.quantity_changed >= 0 THEN 1 ELSE 0 END) AS entriesCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN m.quantity_changed ELSE 0 END), 0) AS entriesUnits,
-          COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS entriesAmount,
+          COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN GREATEST(0, ABS(m.total_amount) - COALESCE(m.discount_amount, 0)) ELSE 0 END), 0) AS entriesAmount,
           SUM(CASE WHEN m.quantity_changed < 0 THEN 1 ELSE 0 END) AS exitsCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.quantity_changed) ELSE 0 END), 0) AS exitsUnits,
-          COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS exitsAmount,
+          COALESCE(SUM(CASE
+            WHEN m.quantity_changed < 0 AND m.movement_type = 'VENTA' THEN ABS(m.quantity_changed) * COALESCE(m.unit_cost, 0)
+            WHEN m.quantity_changed < 0 THEN ABS(m.total_amount)
+            ELSE 0 END), 0) AS exitsAmount,
           COUNT(*) AS totalMovementsCount
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
@@ -634,7 +652,7 @@ export class ReportService {
         ORDER BY (COALESCE(SUM(ABS(m.total_amount)), 0)) DESC
       `),
 
-      // H) Desglose mensual 1..12 del año seleccionado (respetando filtros de la pestaña Movimientos)
+      // H) Desglose mensual 1..12 del año seleccionado (Entradas netas vs Salidas a costo)
       prisma.$queryRaw<
         Array<{
           monthNum: number;
@@ -650,10 +668,13 @@ export class ReportService {
           MONTH(${localTimestampExpr}) AS monthNum,
           SUM(CASE WHEN m.quantity_changed >= 0 THEN 1 ELSE 0 END) AS entriesCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN m.quantity_changed ELSE 0 END), 0) AS entriesUnits,
-          COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS entriesAmount,
+          COALESCE(SUM(CASE WHEN m.quantity_changed >= 0 THEN GREATEST(0, ABS(m.total_amount) - COALESCE(m.discount_amount, 0)) ELSE 0 END), 0) AS entriesAmount,
           SUM(CASE WHEN m.quantity_changed < 0 THEN 1 ELSE 0 END) AS exitsCount,
           COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.quantity_changed) ELSE 0 END), 0) AS exitsUnits,
-          COALESCE(SUM(CASE WHEN m.quantity_changed < 0 THEN ABS(m.total_amount) ELSE 0 END), 0) AS exitsAmount
+          COALESCE(SUM(CASE
+            WHEN m.quantity_changed < 0 AND m.movement_type = 'VENTA' THEN ABS(m.quantity_changed) * COALESCE(m.unit_cost, 0)
+            WHEN m.quantity_changed < 0 THEN ABS(m.total_amount)
+            ELSE 0 END), 0) AS exitsAmount
         FROM inventory_movements m
         LEFT JOIN products p ON p.id = m.product_id
         WHERE ${filteredMovWhere}
@@ -669,6 +690,7 @@ export class ReportService {
     let totalConsumptionAmount = 0;
     let totalWasteAmount = 0;
     let totalSalesAmount = 0;
+    let totalSalesCostAmount = 0;
     let totalSalesProfit = 0;
     let totalPositiveAdjustmentsAmount = 0;
     let totalNegativeAdjustmentsAmount = 0;
@@ -684,6 +706,7 @@ export class ReportService {
     for (const row of typeTotalsRows) {
       const cnt = Number(row.cnt || 0);
       const amt = round4(Number(row.totalAmt || 0));
+      const costAmt = round4(Number(row.totalCostAmt ?? row.totalAmt ?? 0));
       const disc = round4(Number(row.totalDiscount || 0));
       const profit = round4(Number(row.totalProfit || 0));
       activeMovementsCount += cnt;
@@ -700,6 +723,7 @@ export class ReportService {
         wasteCount += cnt;
       } else if (row.movementType === "VENTA") {
         totalSalesAmount = round4(totalSalesAmount + amt);
+        totalSalesCostAmount = round4(totalSalesCostAmount + costAmt);
         totalSalesProfit = round4(totalSalesProfit + profit);
         salesCount += cnt;
       } else if (row.movementType === "AJUSTE") {
@@ -714,8 +738,13 @@ export class ReportService {
     }
 
     const totalPurchasesNetAmount = round4(Math.max(0, totalPurchasesAmount - totalPurchasesDiscount));
+    const totalEntriesNetAmount = round4(totalPurchasesNetAmount + totalPositiveAdjustmentsAmount);
 
+    // Salidas valorizadas 100% a COSTO de inventario (sin mezclar ganancia de ventas)
     const totalExitsValue = round4(
+      totalConsumptionAmount + totalWasteAmount + totalSalesCostAmount + totalNegativeAdjustmentsAmount
+    );
+    const totalExitsBilledAmount = round4(
       totalConsumptionAmount + totalWasteAmount + totalSalesAmount + totalNegativeAdjustmentsAmount
     );
     const totalConsumedAndWaste = round4(totalConsumptionAmount + totalWasteAmount);
@@ -780,11 +809,11 @@ export class ReportService {
       },
       {
         id: "exit-sales",
-        label: "Venta Directa",
-        value: totalSalesAmount,
+        label: "Venta Directa (a Costo)",
+        value: totalSalesCostAmount,
         count: salesCount,
         color: "#10b981",
-        sublabel: "Salida comercial con margen",
+        sublabel: `Cobrado: $${totalSalesAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} • Ganancia: ${totalSalesProfit >= 0 ? "+" : ""}$${totalSalesProfit.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`,
       },
       {
         id: "exit-adjust",
@@ -800,6 +829,38 @@ export class ReportService {
       ...s,
       percentage:
         totalExitsValue > 0 ? Number(((s.value / totalExitsValue) * 100).toFixed(1)) : 0,
+    }));
+
+    const flowTotalVolume = round4(totalEntriesNetAmount + totalExitsValue);
+    const entriesCountTotal = purchasesCount + positiveAdjustmentsCount;
+    const exitsCountTotal =
+      consumptionCount + wasteCount + salesCount + negativeAdjustmentsCount;
+    const rawFlowSlices = [
+      {
+        id: "flow-entries",
+        label: "Entradas",
+        value: totalEntriesNetAmount,
+        count: entriesCountTotal,
+        color: "#10b981",
+        sublabel:
+          totalPositiveAdjustmentsAmount > 0
+            ? `Compras netas: $${totalPurchasesNetAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} + Ajustes (+): $${totalPositiveAdjustmentsAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
+            : `${purchasesCount} compra(s) netas`,
+      },
+      {
+        id: "flow-exits",
+        label: "Salidas",
+        value: totalExitsValue,
+        count: exitsCountTotal,
+        color: "#f43f5e",
+        sublabel: `${exitsCountTotal} salida(s) a costo`,
+      },
+    ].filter((s) => s.value > 0);
+
+    const flowBalanceSlices: ChartSliceDTO[] = rawFlowSlices.map((s) => ({
+      ...s,
+      percentage:
+        flowTotalVolume > 0 ? Number(((s.value / flowTotalVolume) * 100).toFixed(1)) : 0,
     }));
 
     const topConsumedProducts = consumedProductRows.map((p, idx) => {
@@ -857,15 +918,18 @@ export class ReportService {
     const summaryRaw = filteredSummaryRow[0];
     const summaryEntriesAmount = round4(Number(summaryRaw?.entriesAmount || 0));
     const summaryEntriesDiscount = round4(Number(summaryRaw?.entriesDiscount || 0));
+    const summaryEntriesNetAmount = round4(Math.max(0, summaryEntriesAmount - summaryEntriesDiscount));
     const generalMovementsSummary = {
       entriesCount: Number(summaryRaw?.entriesCount || 0),
       entriesUnits: round4(Number(summaryRaw?.entriesUnits || 0)),
       entriesAmount: summaryEntriesAmount,
       entriesDiscount: summaryEntriesDiscount,
-      entriesNetAmount: round4(Math.max(0, summaryEntriesAmount - summaryEntriesDiscount)),
+      entriesNetAmount: summaryEntriesNetAmount,
       exitsCount: Number(summaryRaw?.exitsCount || 0),
       exitsUnits: round4(Number(summaryRaw?.exitsUnits || 0)),
       exitsAmount: round4(Number(summaryRaw?.exitsAmount || 0)),
+      exitsBilledAmount: round4(Number(summaryRaw?.exitsBilledAmount || 0)),
+      salesProfit: round4(Number(summaryRaw?.salesProfit || 0)),
     };
 
     const productConsolidations = consolidationRows.map((r) => {
@@ -922,13 +986,16 @@ export class ReportService {
         totalPurchasesAmount,
         totalPurchasesDiscount,
         totalPurchasesNetAmount,
+        totalEntriesNetAmount,
         totalConsumptionAmount,
         totalWasteAmount,
         totalSalesAmount,
+        totalSalesCostAmount,
         totalSalesProfit,
         totalPositiveAdjustmentsAmount,
         totalNegativeAdjustmentsAmount,
         totalExitsValue,
+        totalExitsBilledAmount,
         purchasesCount,
         consumptionCount,
         wasteCount,
@@ -938,6 +1005,7 @@ export class ReportService {
         wasteRatioPercentage,
         supplierPurchaseSlices,
         exitTypeSlices,
+        flowBalanceSlices,
         topConsumedProducts,
         consumedProductSlices,
         topPurchasedProducts,
