@@ -54,6 +54,17 @@ model PlatformAdmin {
   @@map("platform_admins")
 }
 
+model PlatformSetting {
+  id                 String   @id @default("global") @db.VarChar(36)
+  maintenanceMode    Boolean  @default(false) @map("maintenance_mode")
+  maintenanceMessage String?  @map("maintenance_message") @db.VarChar(255)
+  updatedByEmail     String?  @map("updated_by_email") @db.VarChar(255)
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  @@map("platform_settings")
+}
+
 // ─────────────────────────────────────────────────────────────
 // TENANT (negocio / restaurante)
 // ─────────────────────────────────────────────────────────────

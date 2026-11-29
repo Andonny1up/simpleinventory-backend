@@ -13,12 +13,14 @@ import { createRoleRouter } from "./role.routes";
 import { createUserRouter } from "./user.routes";
 import { ScoutController } from "../controllers/scout.controller";
 import { requireTenantAuth, requirePermission } from "../middlewares/auth-middleware";
+import { rejectDuringMaintenance } from "../middlewares/maintenance-middleware";
+import { PlatformSettingsService } from "../../../services/platform-settings-service";
 
 export function createRouter(): Router {
   const router = Router();
 
   // ─────────────────────────────────────────────────────────
-  // HEALTH & ESTADO
+  // HEALTH & ESTADO DE MANTENIMIENTO PÚBLICO
   // ─────────────────────────────────────────────────────────
   router.get("/health", async (_req, res) => {
     try {
@@ -35,6 +37,29 @@ export function createRouter(): Router {
       res.status(500).json({ success: false, error: { message: err?.message } });
     }
   });
+
+  router.get("/system/status", async (_req, res) => {
+    try {
+      const settings = await PlatformSettingsService.getSettings();
+      res.json({
+        success: true,
+        data: {
+          maintenanceMode: settings.maintenanceMode,
+          maintenanceMessage: settings.maintenanceMessage,
+          updatedAt: settings.updatedAt,
+        },
+      });
+    } catch {
+      res.json({
+        success: true,
+        data: { maintenanceMode: false, maintenanceMessage: null },
+      });
+    }
+  });
+
+  // Bloqueo global 503 para rutas de Tenant cuando el Modo Mantenimiento está activo
+  // (deja pasar siempre /platform/*, /health y /system/status)
+  router.use(rejectDuringMaintenance);
 
   // ─────────────────────────────────────────────────────────
   // MÓDULOS DE LA APLICACIÓN
