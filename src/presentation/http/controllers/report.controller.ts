@@ -12,6 +12,7 @@ export class ReportController {
         tzOffsetMinutes,
         movProductId,
         movDirection,
+        movType,
         movSupplierName,
         movSearch,
       } = req.query;
@@ -24,6 +25,7 @@ export class ReportController {
         movProductId: movProductId ? String(movProductId) : undefined,
         movDirection:
           movDirection === "in" || movDirection === "out" ? movDirection : "all",
+        movType: movType ? String(movType) : undefined,
         movSupplierName: movSupplierName ? String(movSupplierName) : undefined,
         movSearch: movSearch ? String(movSearch) : undefined,
       });

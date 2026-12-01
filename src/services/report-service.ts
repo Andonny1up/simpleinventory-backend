@@ -52,6 +52,7 @@ export interface ReportOverviewParams {
   // Filtros opcionales para la pestaña Movimientos (Consolidado + Mensual + Resumen)
   movProductId?: string;
   movDirection?: "all" | "in" | "out";
+  movType?: string;
   movSupplierName?: string;
   movSearch?: string;
 }
@@ -81,6 +82,7 @@ export class ReportService {
       endDate?: Date;
       productId?: string;
       direction?: "all" | "in" | "out";
+      movementType?: string;
       supplierName?: string;
       search?: string;
     }
@@ -104,6 +106,12 @@ export class ReportService {
       conditions.push(Prisma.sql`m.quantity_changed > 0`);
     } else if (opts.direction === "out") {
       conditions.push(Prisma.sql`m.quantity_changed < 0`);
+    }
+    if (opts.movementType && opts.movementType !== "all") {
+      const normalizedType = opts.movementType.trim().toUpperCase();
+      if (["COMPRA", "AJUSTE", "CONSUMO", "MERMA", "VENTA"].includes(normalizedType)) {
+        conditions.push(Prisma.sql`m.movement_type = ${normalizedType}`);
+      }
     }
     if (opts.supplierName && opts.supplierName !== "all") {
       if (opts.supplierName === "__none__") {
@@ -431,6 +439,7 @@ export class ReportService {
       endDate,
       productId: params.movProductId,
       direction: params.movDirection,
+      movementType: params.movType,
       supplierName: params.movSupplierName,
       search: params.movSearch,
     });
