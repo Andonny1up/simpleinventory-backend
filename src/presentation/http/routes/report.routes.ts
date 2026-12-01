@@ -14,6 +14,13 @@ export function createReportRouter(): Router {
     ReportController.getOverview
   );
 
+  // Reporte dedicado por Evento (estrictamente restringido a usuarios con permiso de Eventos)
+  router.get(
+    "/events/:eventId",
+    requirePermission("read_events", "nav_events"),
+    ReportController.getEventReport
+  );
+
   return router;
 }
 

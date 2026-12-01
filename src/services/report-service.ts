@@ -1016,4 +1016,245 @@ export class ReportService {
       monthlyBreakdowns,
     };
   }
+
+  /**
+   * 3. Reporte Dedicado por Evento:
+   * Devuelve resumen financiero (Entradas netas, Descuentos, Salidas a costo, Balance y Ganancia Ventas),
+   * consolidado por producto y detalle completo de movimientos del evento (filtrable por Todos / Solo Entradas / Solo Salidas).
+   */
+  static async getEventReport(
+    tenantId: string,
+    eventId: string,
+    opts?: { direction?: "all" | "in" | "out" }
+  ) {
+    const cleanId = String(eventId || "").trim();
+    if (!cleanId) {
+      throw new Error("Debes seleccionar un evento.");
+    }
+
+    const event = await prisma.inventoryEvent.findFirst({
+      where: { id: cleanId, tenantId, isActive: true },
+    });
+    if (!event) {
+      throw new Error("Evento no encontrado.");
+    }
+
+    const direction = opts?.direction === "in" || opts?.direction === "out" ? opts.direction : "all";
+
+    const rawMovements = await prisma.inventoryMovement.findMany({
+      where: {
+        tenantId,
+        eventId: event.id,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      include: {
+        product: {
+          select: { id: true, name: true, systemCode: true, baseUnit: true },
+        },
+        supplier: {
+          select: { id: true, name: true },
+        },
+        user: {
+          select: { id: true, name: true, username: true },
+        },
+      },
+    });
+
+    // Excluir anulados y contra-asientos + aplicar filtro de dirección
+    const activeMovements = rawMovements.filter((m) => {
+      const notes = m.notes || "";
+      const ref = m.referenceId || "";
+      if (notes.includes("[ANULADO]")) return false;
+      if (ref.startsWith("ANULACION:")) return false;
+      const qty = Number(m.quantityChanged || 0);
+      if (direction === "in" && qty <= 0) return false;
+      if (direction === "out" && qty >= 0) return false;
+      return true;
+    });
+
+    const entryBatchKeys = new Set<string>();
+    let entriesCount = 0;
+    let entriesUnits = 0;
+    let entriesGrossAmount = 0;
+    let entriesDiscount = 0;
+    let entriesNetAmount = 0;
+
+    let exitsCount = 0;
+    let exitsUnits = 0;
+    let exitsCostAmount = 0;
+    let exitsBilledAmount = 0;
+    let salesCount = 0;
+    let salesAmount = 0;
+    let salesCostAmount = 0;
+    let salesProfit = 0;
+
+    const consolMap = new Map<
+      string,
+      {
+        productId: string;
+        productName: string;
+        systemCode: string;
+        baseUnit: string;
+        entriesCount: number;
+        entriesUnits: number;
+        entriesGrossAmount: number;
+        entriesDiscount: number;
+        entriesNetAmount: number;
+        exitsCount: number;
+        exitsUnits: number;
+        exitsCostAmount: number;
+        exitsBilledAmount: number;
+        salesProfit: number;
+        totalMovementsCount: number;
+      }
+    >();
+
+    const movements = activeMovements.map((m) => {
+      const qty = Number(m.quantityChanged || 0);
+      const isEntry = qty > 0;
+      const absQty = round4(Math.abs(qty));
+      const unitCost = round4(Number(m.unitCost || 0));
+      const totalAmt = round4(Math.abs(Number(m.totalAmount || 0)));
+      const discount = round4(Number(m.discountAmount || 0));
+      const netEntry = round4(Math.max(0, totalAmt - discount));
+      const isSale = m.movementType === "VENTA";
+      const exitCost = isSale ? round4(absQty * unitCost) : totalAmt;
+      const profit = isSale ? round4(Number(m.grossProfit ?? totalAmt - exitCost)) : 0;
+
+      const prodId = m.productId;
+      const prodName = m.product?.name || "Insumo";
+      const sysCode = m.product?.systemCode || "";
+      const baseUnit = m.product?.baseUnit || "unid.";
+
+      let c = consolMap.get(prodId);
+      if (!c) {
+        c = {
+          productId: prodId,
+          productName: prodName,
+          systemCode: sysCode,
+          baseUnit,
+          entriesCount: 0,
+          entriesUnits: 0,
+          entriesGrossAmount: 0,
+          entriesDiscount: 0,
+          entriesNetAmount: 0,
+          exitsCount: 0,
+          exitsUnits: 0,
+          exitsCostAmount: 0,
+          exitsBilledAmount: 0,
+          salesProfit: 0,
+          totalMovementsCount: 0,
+        };
+        consolMap.set(prodId, c);
+      }
+
+      c.totalMovementsCount += 1;
+
+      if (isEntry) {
+        const rawRef = m.referenceId?.trim() || "";
+        const batchKey = rawRef.startsWith("LOTE-") ? rawRef : `SINGLE-${m.id}`;
+        entryBatchKeys.add(batchKey);
+
+        entriesCount += 1;
+        entriesUnits = round4(entriesUnits + absQty);
+        entriesGrossAmount = round4(entriesGrossAmount + totalAmt);
+        entriesDiscount = round4(entriesDiscount + discount);
+        entriesNetAmount = round4(entriesNetAmount + netEntry);
+
+        c.entriesCount += 1;
+        c.entriesUnits = round4(c.entriesUnits + absQty);
+        c.entriesGrossAmount = round4(c.entriesGrossAmount + totalAmt);
+        c.entriesDiscount = round4(c.entriesDiscount + discount);
+        c.entriesNetAmount = round4(c.entriesNetAmount + netEntry);
+      } else {
+        exitsCount += 1;
+        exitsUnits = round4(exitsUnits + absQty);
+        exitsCostAmount = round4(exitsCostAmount + exitCost);
+        exitsBilledAmount = round4(exitsBilledAmount + totalAmt);
+        if (isSale) {
+          salesCount += 1;
+          salesAmount = round4(salesAmount + totalAmt);
+          salesCostAmount = round4(salesCostAmount + exitCost);
+          salesProfit = round4(salesProfit + profit);
+        }
+
+        c.exitsCount += 1;
+        c.exitsUnits = round4(c.exitsUnits + absQty);
+        c.exitsCostAmount = round4(c.exitsCostAmount + exitCost);
+        c.exitsBilledAmount = round4(c.exitsBilledAmount + totalAmt);
+        c.salesProfit = round4(c.salesProfit + profit);
+      }
+
+      return {
+        id: m.id,
+        productId: prodId,
+        productName: prodName,
+        systemCode: sysCode,
+        baseUnit,
+        movementType: m.movementType,
+        quantityChanged: qty,
+        stockAfter: Number(m.stockAfter || 0),
+        unitCost,
+        totalAmount: totalAmt,
+        discountAmount: discount,
+        netEntryAmount: isEntry ? netEntry : 0,
+        exitCostAmount: !isEntry ? exitCost : 0,
+        grossProfit: profit,
+        supplierNameSnapshot: m.supplierNameSnapshot || m.supplier?.name || null,
+        packageInfo: m.packageInfo || null,
+        referenceId: m.referenceId || null,
+        sourceBatchCode: m.sourceBatchCode || null,
+        notes: m.notes || null,
+        userName: m.user?.name || m.user?.username || m.username || null,
+        createdAt: m.createdAt.toISOString(),
+      };
+    });
+
+    const productConsolidations = Array.from(consolMap.values())
+      .map((c) => ({
+        ...c,
+        netUnits: round4(c.entriesUnits - c.exitsUnits),
+        netAmount: round4(c.entriesNetAmount - c.exitsCostAmount),
+      }))
+      .sort((a, b) => b.entriesNetAmount + b.exitsCostAmount - (a.entriesNetAmount + a.exitsCostAmount));
+
+    const formatDateOnly = (d: Date | null): string | null => {
+      if (!d) return null;
+      const y = d.getUTCFullYear();
+      const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const day = String(d.getUTCDate()).padStart(2, "0");
+      return `${y}-${mo}-${day}`;
+    };
+
+    return {
+      event: {
+        id: event.id,
+        name: event.name,
+        eventDate: formatDateOnly(event.eventDate),
+        description: event.description || null,
+        status: event.status as "ACTIVE" | "CLOSED",
+      },
+      direction,
+      summary: {
+        batchesCount: entryBatchKeys.size,
+        totalMovementsCount: movements.length,
+        entriesCount,
+        entriesUnits,
+        entriesGrossAmount,
+        entriesDiscount,
+        entriesNetAmount,
+        exitsCount,
+        exitsUnits,
+        exitsCostAmount,
+        exitsBilledAmount,
+        salesCount,
+        salesAmount,
+        salesCostAmount,
+        salesProfit,
+        netBalance: round4(entriesNetAmount - exitsCostAmount),
+      },
+      productConsolidations,
+      movements,
+    };
+  }
 }

@@ -36,5 +36,22 @@ export class ReportController {
       });
     }
   }
+
+  static async getEventReport(req: AuthenticatedRequest, res: Response) {
+    try {
+      const eventId = String(req.params.eventId || "");
+      const rawDir = String(req.query.direction || "all").toLowerCase();
+      const direction = rawDir === "in" || rawDir === "out" ? rawDir : "all";
+
+      const data = await ReportService.getEventReport(req.tenantId!, eventId, { direction });
+      res.json({ success: true, data });
+    } catch (err: any) {
+      const status = err?.message?.includes("no encontrado") ? 404 : 400;
+      res.status(status).json({
+        success: false,
+        error: { message: err?.message || "No se pudo generar el reporte del evento." },
+      });
+    }
+  }
 }
 
